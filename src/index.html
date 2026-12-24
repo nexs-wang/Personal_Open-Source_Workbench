@@ -25,15 +25,52 @@
     <div id="toast" hidden></div>
 
     <section class="view" id="view-home">
-      <h1>首页 <span class="sub" id="home-date"></span></h1>
-      <div class="grid2">
-        <div class="card"><h2>待完成任务 <span class="sub">最近 5 条</span></h2><ul class="list" id="home-pending"></ul></div>
-        <div class="card"><h2>已完成任务 <span class="sub">最近 5 条</span></h2><ul class="list" id="home-done"></ul></div>
+      <h1>首页 <span class="sub" id="home-date"></span>
+        <span class="sub">拖动卡片标题栏的 ⠿ 可调整顺序，顺序自动保存；点击卡片进入详情</span></h1>
+      <div id="home-grid">
+        <!-- 左上角固定卡：个人信息，不参与拖拽 -->
+        <article class="card home-card profile-card" id="card-profile" data-goto="profile"
+                 tabindex="0" role="button" aria-label="个人信息，点击查看详情">
+          <div class="card-head"><h2>个人信息</h2><span class="sub">固定</span></div>
+          <div class="profile-row">
+            <div class="avatar" id="home-avatar">?</div>
+            <div class="grow">
+              <div class="profile-name" id="home-profile-name">未设置姓名</div>
+              <div class="sub" id="home-profile-title">点击卡片完善个人信息</div>
+              <div class="sub" id="home-profile-email"></div>
+            </div>
+          </div>
+        </article>
+        <div id="home-cards"></div>
       </div>
-      <div class="card"><h2>今日工作记录</h2><ul class="list" id="home-today"></ul></div>
-      <div class="card"><h2>动态信息流</h2><ul class="list" id="home-feed"></ul>
-        <div class="pager"><button id="feed-prev">上一页</button><span id="feed-info"></span><button id="feed-next">下一页</button></div>
+    </section>
+
+    <section class="view" id="view-profile" hidden>
+      <h1>个人信息</h1>
+      <div class="card">
+        <div class="profile-row">
+          <div class="avatar big" id="profile-avatar">?</div>
+          <div class="grow">
+            <div class="profile-name" id="profile-name-view">未设置姓名</div>
+            <div class="sub" id="profile-title-view"></div>
+            <div class="sub" id="profile-email-view"></div>
+            <p id="profile-bio-view"></p>
+          </div>
+        </div>
       </div>
+      <form class="card form-col" id="profile-form">
+        <h2>编辑个人信息</h2>
+        <label>姓名 <input name="name" maxlength="50" placeholder="你的名字"></label>
+        <label>职位/头衔 <input name="title" maxlength="100" placeholder="例如：开发者"></label>
+        <label>邮箱 <input name="email" type="email" maxlength="200" placeholder="you@example.com"></label>
+        <label>简介 <input name="bio" maxlength="500" placeholder="一句话介绍自己"></label>
+        <label>头像（PNG/JPEG/WebP/GIF，≤512KB，存本地）
+          <input name="avatar_file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+        <div class="toolbar" style="margin:0">
+          <button type="submit">保存个人信息</button>
+          <button type="button" class="ghost" id="profile-avatar-clear">移除头像</button>
+        </div>
+      </form>
     </section>
 
     <section class="view" id="view-tasks" hidden>
