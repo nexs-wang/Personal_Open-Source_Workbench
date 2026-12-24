@@ -135,6 +135,15 @@ pub struct Profile {
     pub avatar: String, // data:image/...;base64,... 或空
 }
 
+/// 软件快捷方式：点击在工作台直接打开已安装软件
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WeeklyReport {
     pub monday: String,
@@ -176,6 +185,12 @@ CREATE TABLE IF NOT EXISTS records(
 );
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(date DESC, id DESC);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shortcuts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 ";
@@ -456,6 +471,52 @@ impl Store {
         })
     }
 
+    // ----- 软件快捷方式 -----
+    pub fn validate_shortcut(name: &str, path: &str) -> Result<(String, String)> {
+        let name = name.trim();
+        let path = path.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            return Err("软件名称不能为空且不超过 100 字".into());
+        }
+        if path.is_empty() || path.chars().count() > 1024
+            || path.contains('\0') || path.contains('\n') || path.contains('\r') {
+            return Err("软件路径无效".into());
+        }
+        Ok((name.to_string(), path.to_string()))
+    }
+
+    pub fn list_shortcuts(&self) -> Result<Vec<Shortcut>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id,name,path,created_at FROM shortcuts ORDER BY id ASC").map_err(db_err)?;
+        let rows = stmt.query_map([], |r| Ok(Shortcut {
+            id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, created_at: r.get(3)?,
+        })).map_err(db_err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    }
+
+    pub fn add_shortcut(&self, name: &str, path: &str) -> Result<i64> {
+        let (name, path) = Self::validate_shortcut(name, path)?;
+        let conn = self.lock();
+        conn.execute("INSERT INTO shortcuts(name,path) VALUES(?1,?2)", params![name, path])
+            .map_err(|e| if e.to_string().contains("UNIQUE") {
+                "这个软件已经添加过了".to_string()
+            } else { db_err(e) })?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn delete_shortcut(&self, id: i64) -> Result<()> {
+        self.lock().execute("DELETE FROM shortcuts WHERE id=?1", params![id]).map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_shortcut(&self, id: i64) -> Result<Shortcut> {
+        self.lock().query_row(
+            "SELECT id,name,path,created_at FROM shortcuts WHERE id=?1", params![id],
+            |r| Ok(Shortcut { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, created_at: r.get(3)? }),
+        ).map_err(|_| "快捷方式不存在".to_string())
+    }
+
     // ----- 设置 -----
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock();
@@ -608,6 +669,27 @@ mod tests {
         assert!(s.set_profile(&big).is_err());
         let bad = Profile { avatar: "https://example.com/a.png".into(), ..p };
         assert!(s.set_profile(&bad).is_err());
+    }
+
+    #[test]
+    fn shortcuts_crud_and_validation() {
+        let s = Store::open_memory().unwrap();
+        assert!(s.list_shortcuts().unwrap().is_empty());
+        let id = s.add_shortcut(" Safari ", "/Applications/Safari.app").unwrap();
+        s.add_shortcut("微信", "/Applications/WeChat.app").unwrap();
+        let list = s.list_shortcuts().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Safari");
+        assert_eq!(s.get_shortcut(id).unwrap().path, "/Applications/Safari.app");
+        // 重复路径拒绝
+        assert!(s.add_shortcut("Safari2", "/Applications/Safari.app").is_err());
+        // 校验：空名/空路径/换行注入
+        assert!(s.add_shortcut("", "/Applications/X.app").is_err());
+        assert!(s.add_shortcut("X", "").is_err());
+        assert!(s.add_shortcut("X", "/Applications/X.app\nrm -rf /").is_err());
+        s.delete_shortcut(id).unwrap();
+        assert_eq!(s.list_shortcuts().unwrap().len(), 1);
+        assert!(s.get_shortcut(id).is_err());
     }
 
     #[test]
