@@ -1,0 +1,10 @@
+[package]
+name = "workbench-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "个人工作台核心业务逻辑与 SQLite 数据层"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
