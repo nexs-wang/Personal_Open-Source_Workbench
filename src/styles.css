@@ -4,21 +4,15 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   background: #f5f6f8; color: #1f2430; font-size: 14px;
 }
-#app { display: flex; min-height: 100vh; }
-#sidebar {
-  width: 190px; flex: none; background: #1c2333; color: #dbe2f0;
-  display: flex; flex-direction: column; padding: 16px 10px; gap: 16px;
+#app { display: flex; flex-direction: column; min-height: 100vh; }
+#main { flex: 1; padding: 20px 24px 76px; overflow-y: auto; max-height: 100vh; }
+#bottom-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 9;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 24px; background: #fff; border-top: 1px solid #e3e6ee;
 }
-.brand { font-size: 16px; font-weight: 700; padding: 4px 10px; }
-#nav { display: flex; flex-direction: column; gap: 4px; }
-#nav button {
-  text-align: left; background: none; border: 0; color: inherit; cursor: pointer;
-  padding: 9px 12px; border-radius: 8px; font-size: 14px;
-}
-#nav button:hover { background: #28324a; }
-#nav button.active { background: #2563eb; color: #fff; }
-.side-foot { margin-top: auto; font-size: 11px; color: #8b96b0; padding: 0 10px; }
-#main { flex: 1; padding: 20px 24px; overflow-y: auto; max-height: 100vh; }
+.page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.page-head h1 { margin: 0; }
 h1 { font-size: 20px; margin: 0 0 16px; }
 h2 { font-size: 15px; margin: 0 0 10px; }
 .sub { color: #7a8299; font-size: 12px; font-weight: 400; }
@@ -89,8 +83,16 @@ code { background: #eef0f5; padding: 2px 6px; border-radius: 6px; word-break: br
 }
 .drag-handle:hover { background: #eef0f5; color: #39415a; }
 .drag-handle:active { cursor: grabbing; }
-.home-card.dragging { opacity: .45; outline: 2px dashed #2563eb; }
-.home-card.drag-over { outline: 2px solid #2563eb; outline-offset: 2px; }
+.home-card { user-select: none; -webkit-user-select: none; }
+.home-card input, .home-card textarea { user-select: text; -webkit-user-select: text; }
+.home-card.dragging {
+  position: fixed; z-index: 20; margin: 0; pointer-events: none;
+  opacity: .92; outline: 2px dashed #2563eb; box-shadow: 0 12px 32px rgba(20,30,60,.25);
+  cursor: grabbing;
+}
+.drag-placeholder { border: 2px dashed #b9c6e8; background: #eef2ff; }
+.card-head { cursor: grab; touch-action: none; }
+.card-head:active { cursor: grabbing; }
 .profile-card { background: linear-gradient(135deg, #1c2333, #28324a); color: #eef2ff; border: 0; }
 .profile-card .sub { color: #aeb9d4; }
 .profile-row { display: flex; gap: 14px; align-items: center; }
@@ -107,3 +109,28 @@ code { background: #eef0f5; padding: 2px 6px; border-radius: 6px; word-break: br
 .quick-add input[type="date"] { flex: none; width: 138px; }
 .card-section { font-size: 12px; color: #7a8299; margin: 10px 0 2px; }
 @media (max-width: 900px) { #home-grid { grid-template-columns: 1fr; } }
+
+/* 软件快捷方式 */
+.app-grid { display: flex; flex-wrap: wrap; gap: 12px; }
+.app-item { position: relative; }
+.app-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  width: 76px; padding: 10px 4px; background: #f5f6f8; color: #1f2430;
+  border: 1px solid #e3e6ee; border-radius: 12px;
+}
+.app-tile:hover { background: #eef2ff; border-color: #b9c6e8; }
+.app-icon {
+  width: 40px; height: 40px; border-radius: 10px; background: #2563eb; color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px; font-weight: 700;
+}
+.app-name { font-size: 12px; max-width: 68px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-del {
+  position: absolute; top: -6px; right: -6px; width: 20px; height: 20px;
+  padding: 0; border-radius: 50%; background: #eef0f5; color: #7a8299;
+  font-size: 13px; line-height: 1; display: none;
+}
+.app-item:hover .app-del { display: block; }
+.app-del:hover { background: #fdecec; color: #c0392b; }
+.app-list { max-height: 240px; overflow-y: auto; }
+.app-path { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
