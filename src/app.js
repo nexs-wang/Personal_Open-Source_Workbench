@@ -2,7 +2,10 @@
 /* 个人工作台前端：原生 JS，零框架、零构建。
    小工具按需初始化；页面不可见时暂停非必要定时器（第十二章 12.4/12.6）。 */
 
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
+const invoke = (cmd, args) => {
+  if (!window.__TAURI__) return Promise.reject(new Error("浏览器预览模式"));
+  return window.__TAURI__.core.invoke(cmd, args || {});
+};
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -49,27 +52,197 @@ function showView(name) {
 document.querySelectorAll("#nav button").forEach((b) =>
   b.addEventListener("click", () => showView(b.dataset.view)));
 
-// ---------- 首页 ----------
+// ---------- 首页：固定个人信息卡 + 可拖拽模块卡 ----------
+// 拖拽：仅标题栏 ⠿ 手柄可拖（HTML5 DnD），避免与输入框/按钮/点击跳转冲突；
+// 手柄聚焦后 Alt+←/→ 也可移动。顺序存 SQLite settings.home_card_order。
 let feedPage = 1;
+const HOME_CARDS = [
+  { id: "tasks", title: "任务", goto: "tasks" },
+  { id: "today", title: "今日工作记录", goto: "records" },
+  { id: "weekly", title: "本周周报", goto: "weekly" },
+  { id: "calendar", title: "日历", goto: "calendar" },
+  { id: "widgets", title: "小工具", goto: "widgets" },
+  { id: "feed", title: "动态信息流", goto: null, wide: true },
+];
+let homeOrder = null;
+async function loadHomeOrder() {
+  if (homeOrder) return homeOrder;
+  let saved = [];
+  try { saved = JSON.parse(await invoke("get_setting", { key: "home_card_order" }) || "[]"); } catch (_) {}
+  const ids = HOME_CARDS.map((c) => c.id);
+  homeOrder = [...saved.filter((id) => ids.includes(id)),
+               ...ids.filter((id) => !saved.includes(id))];
+  return homeOrder;
+}
+async function saveHomeOrder() {
+  try { await invoke("set_setting", { key: "home_card_order", value: JSON.stringify(homeOrder) }); }
+  catch (_) { /* 浏览器预览无后端时仅本次会话生效 */ }
+}
+function avatarHtml(el, profile) {
+  if (profile.avatar) el.innerHTML = `<img alt="头像" src="${profile.avatar}">`;
+  else el.textContent = (profile.name || "?").trim().charAt(0).toUpperCase() || "?";
+}
+async function loadProfileCard() {
+  let p = { name: "", title: "", email: "", bio: "", avatar: "" };
+  try { p = await invoke("get_profile"); } catch (_) {}
+  avatarHtml($("#home-avatar"), p);
+  $("#home-profile-name").textContent = p.name || "未设置姓名";
+  $("#home-profile-title").textContent = p.title || "点击卡片完善个人信息";
+  $("#home-profile-email").textContent = p.email || "";
+  return p;
+}
+function homeCardEl(def) {
+  const el = document.createElement("article");
+  el.className = "card home-card" + (def.wide ? " wide" : "");
+  el.dataset.cardId = def.id;
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.setAttribute("aria-label", def.title + (def.goto ? "，点击进入详情" : ""));
+  el.innerHTML = `<div class="card-head"><h2>${def.title}</h2>
+    <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+←/→）"
+      aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
+    <div class="card-body"></div>`;
+  // 点击卡片进详情：交互元素（输入/按钮/勾选/分页/手柄）不触发
+  el.addEventListener("click", (e) => {
+    if (!def.goto) return;
+    if (e.target.closest("input,button,select,textarea,a,label,.pager")) return;
+    showView(def.goto);
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && def.goto && e.target === el) showView(def.goto);
+  });
+  // 拖拽：按下手柄才启用 draggable
+  const handle = el.querySelector(".drag-handle");
+  handle.addEventListener("mousedown", () => { el.draggable = true; });
+  handle.addEventListener("keydown", async (e) => {
+    if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault();
+    const i = homeOrder.indexOf(def.id);
+    const j = i + (e.key === "ArrowLeft" ? -1 : 1);
+    if (j < 0 || j >= homeOrder.length) return;
+    [homeOrder[i], homeOrder[j]] = [homeOrder[j], homeOrder[i]];
+    await saveHomeOrder(); renderHomeCards(); loadHome();
+    document.querySelector(`[data-card-id="${def.id}"] .drag-handle`)?.focus();
+  });
+  el.addEventListener("dragstart", (e) => {
+    el.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", def.id);
+  });
+  el.addEventListener("dragend", () => {
+    el.draggable = false;
+    el.classList.remove("dragging");
+    document.querySelectorAll(".home-card.drag-over")
+      .forEach((c) => c.classList.remove("drag-over"));
+  });
+  el.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    el.classList.add("drag-over");
+  });
+  el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+  el.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    el.classList.remove("drag-over");
+    const fromId = e.dataTransfer.getData("text/plain");
+    if (!fromId || fromId === def.id) return;
+    const from = homeOrder.indexOf(fromId), to = homeOrder.indexOf(def.id);
+    homeOrder.splice(from, 1);
+    homeOrder.splice(to, 0, fromId);
+    await saveHomeOrder(); renderHomeCards(); loadHome();
+  });
+  return el;
+}
+function renderHomeCards() {
+  const wrap = $("#home-cards");
+  wrap.innerHTML = "";
+  for (const id of homeOrder) {
+    const def = HOME_CARDS.find((c) => c.id === id);
+    if (def) wrap.appendChild(homeCardEl(def));
+  }
+}
+const cardBody = (id) => document.querySelector(`[data-card-id="${id}"] .card-body`);
 async function loadHome() {
   $("#home-date").textContent = today();
-  const h = await invoke("home", { today: today(), feedPage, feedSize: 10 });
+  await loadHomeOrder();
+  if (!$("#home-cards").children.length) renderHomeCards();
+  await loadProfileCard();
+  let h;
+  try {
+    h = await invoke("home", { today: today(), feedPage, feedSize: 10 });
+  } catch (_) {
+    // 无 Tauri 后端（浏览器预览）：卡片结构照常显示，不白屏
+    document.querySelectorAll("#home-cards .card-body").forEach((b) =>
+      b.innerHTML = '<p class="empty">浏览器预览模式：数据需在桌面应用中查看</p>');
+    return;
+  }
   const taskLi = (t) => `<li><input type="checkbox" data-task-done="${t.id}" ${t.done ? "checked" : ""}>
     <span class="grow ${t.done ? "done-text" : ""}">${esc(t.title)}</span>${priTag(t.priority)}
-    ${t.due_date ? `<span class="sub">${esc(t.due_date)}</span>` : ""}</li>`;
-  $("#home-pending").innerHTML = h.pending_tasks.map(taskLi).join("") || '<li class="empty">暂无待完成任务</li>';
-  $("#home-done").innerHTML = h.done_tasks.map(taskLi).join("") || '<li class="empty">暂无已完成任务</li>';
-  $("#home-today").innerHTML = h.today_records.map((r) =>
+    ${t.due_date ? `<span class="sub">截止 ${esc(t.due_date)}</span>` : ""}</li>`;
+  // 任务卡：卡内快速新建 + 待完成/已完成分区（排序：截止升序在前，无截止按创建时间倒序）
+  cardBody("tasks").innerHTML = `
+    <form class="quick-add" id="quick-task-form">
+      <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
+      <input name="due_date" type="date" aria-label="截止日期（可选）">
+      <button type="submit">添加</button>
+    </form>
+    <div class="card-section">待完成（按截止时间排序）</div>
+    <ul class="list">${h.pending_tasks.map(taskLi).join("") || '<li class="empty">暂无待完成任务</li>'}</ul>
+    <div class="card-section">已完成</div>
+    <ul class="list">${h.done_tasks.map(taskLi).join("") || '<li class="empty">暂无已完成任务</li>'}</ul>
+    <div class="sub" style="margin-top:8px">点击卡片查看全部任务</div>`;
+  $("#quick-task-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    guard(async () => {
+      await invoke("add_task", { title: fd.get("title"), notes: "",
+        priority: 1, dueDate: fd.get("due_date") || null });
+      toast("任务已添加"); loadHome();
+    });
+  });
+  cardBody("today").innerHTML = `<ul class="list">${h.today_records.map((r) =>
     `<li><span class="tag">${esc(r.project || "未分类")}</span><span class="grow">${esc(r.content)}</span>
      <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span></li>`).join("")
-    || '<li class="empty">今天还没有记录，去「工作记录」添加</li>';
-  $("#home-feed").innerHTML = h.feed.items.map((f) =>
+    || '<li class="empty">今天还没有记录，点击卡片去添加</li>'}</ul>`;
+  cardBody("feed").innerHTML = `<ul class="list">${h.feed.items.map((f) =>
     `<li><span class="tag">${f.kind === "task" ? "任务" : "记录"}</span>
      <span class="grow">${esc(f.title)}</span><span class="sub">${esc(f.detail)} · ${esc(f.date)}</span></li>`).join("")
-    || '<li class="empty">暂无动态</li>';
+    || '<li class="empty">暂无动态</li>'}</ul>
+    <div class="pager"><button id="feed-prev">上一页</button><span id="feed-info"></span><button id="feed-next">下一页</button></div>`;
   const pages = Math.max(1, Math.ceil(h.feed.total / h.feed.page_size));
   $("#feed-info").textContent = `第 ${h.feed.page} / ${pages} 页，共 ${h.feed.total} 条`;
+  $("#feed-prev").addEventListener("click", () => { if (feedPage > 1) { feedPage--; guard(loadHome); } });
+  $("#feed-next").addEventListener("click", () => { feedPage++; guard(loadHome); });
   bindTaskCheckboxes($("#view-home"), loadHome);
+  // 周报 / 日历 / 小工具卡：轻量摘要，点击进详情（失败不影响首页）
+  try {
+    const r = await invoke("weekly_report", { date: today() });
+    cardBody("weekly").innerHTML =
+      `<div class="clock">${r.total_hours.toFixed(1)}<span class="sub"> 小时</span></div>
+       <div class="sub">${r.monday} ~ ${r.sunday} · 记录 ${r.record_count} 条（已完成 ${r.done_count} / 进行中 ${r.doing_count}）</div>
+       <div class="sub" style="margin-top:8px">点击卡片查看完整周报</div>`;
+  } catch (_) {}
+  try {
+    const d = new Date();
+    const first = fmt(new Date(d.getFullYear(), d.getMonth(), 1));
+    const last = fmt(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+    const cal = await invoke("calendar_month", { from: first, to: last });
+    const upcoming = cal.tasks.filter((t) => !t.done && t.due_date >= today())
+      .sort((a, b) => a.due_date.localeCompare(b.due_date)).slice(0, 3);
+    cardBody("calendar").innerHTML =
+      `<div class="sub">${d.getFullYear()} 年 ${d.getMonth() + 1} 月 · 本月记录 ${cal.records.length} 条</div>
+       <ul class="list">${upcoming.map((t) =>
+         `<li><span class="grow">${esc(t.title)}</span><span class="sub">截止 ${esc(t.due_date)}</span></li>`).join("")
+         || '<li class="empty">本月无待截止任务</li>'}</ul>
+       <div class="sub" style="margin-top:8px">点击卡片打开日历</div>`;
+  } catch (_) {}
+  try {
+    const raw = await invoke("get_setting", { key: "widgets" });
+    const enabled = raw ? JSON.parse(raw) : ["clock"];
+    cardBody("widgets").innerHTML =
+      `<div class="sub">已启用：${enabled.map((k) => esc(WIDGET_DEFS[k]?.name || k)).join("、") || "无"}</div>
+       <div class="sub" style="margin-top:8px">未添加的小工具不加载；点击卡片管理小工具</div>`;
+  } catch (_) {}
 }
 function bindTaskCheckboxes(root, reload) {
   root.querySelectorAll("[data-task-done]").forEach((cb) =>
@@ -78,9 +251,61 @@ function bindTaskCheckboxes(root, reload) {
       reload();
     })));
 }
-$("#feed-prev").addEventListener("click", () => { if (feedPage > 1) { feedPage--; guard(loadHome); } });
-$("#feed-next").addEventListener("click", () => { feedPage++; guard(loadHome); });
 loaders.home = loadHome;
+// 固定个人信息卡：点击进详情（不可拖拽）
+$("#card-profile").addEventListener("click", () => showView("profile"));
+$("#card-profile").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") showView("profile");
+});
+
+// ---------- 个人信息详情 / 编辑 ----------
+let profileAvatarData = "";
+async function loadProfile() {
+  let p = { name: "", title: "", email: "", bio: "", avatar: "" };
+  try { p = await invoke("get_profile"); } catch (_) {}
+  profileAvatarData = p.avatar || "";
+  avatarHtml($("#profile-avatar"), p);
+  $("#profile-name-view").textContent = p.name || "未设置姓名";
+  $("#profile-title-view").textContent = p.title || "";
+  $("#profile-email-view").textContent = p.email || "";
+  $("#profile-bio-view").textContent = p.bio || "";
+  const form = $("#profile-form");
+  form.elements.name.value = p.name || "";
+  form.elements.title.value = p.title || "";
+  form.elements.email.value = p.email || "";
+  form.elements.bio.value = p.bio || "";
+}
+$("#profile-form").elements.avatar_file.addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 512 * 1024) { toast("头像不能超过 512KB"); e.target.value = ""; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    profileAvatarData = String(reader.result);
+    avatarHtml($("#profile-avatar"), { avatar: profileAvatarData, name: "" });
+    toast("头像已选择，点保存生效");
+  };
+  reader.readAsDataURL(file);
+});
+$("#profile-avatar-clear").addEventListener("click", () => {
+  profileAvatarData = "";
+  $("#profile-form").elements.avatar_file.value = "";
+  avatarHtml($("#profile-avatar"), { avatar: "", name: $("#profile-form").elements.name.value });
+  toast("头像已移除，点保存生效");
+});
+$("#profile-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  guard(async () => {
+    await invoke("set_profile", { profile: {
+      name: fd.get("name") || "", title: fd.get("title") || "",
+      email: fd.get("email") || "", bio: fd.get("bio") || "",
+      avatar: profileAvatarData,
+    }});
+    toast("个人信息已保存"); loadProfile();
+  });
+});
+loaders.profile = loadProfile;
 
 // ---------- 任务 ----------
 let taskPage = 1;
