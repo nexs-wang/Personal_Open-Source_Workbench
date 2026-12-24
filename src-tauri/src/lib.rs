@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use workbench_core::{HomeData, Page, Store, Task, WeeklyReport, WorkRecord};
+use workbench_core::{HomeData, Page, Profile, Store, Task, WeeklyReport, WorkRecord};
 
 struct AppState {
     store: Store,
@@ -87,6 +87,16 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> CmdResult<
 }
 
 #[tauri::command]
+fn get_profile(state: State<AppState>) -> CmdResult<Profile> {
+    state.store.get_profile()
+}
+
+#[tauri::command]
+fn set_profile(state: State<AppState>, profile: Profile) -> CmdResult<()> {
+    state.store.set_profile(&profile)
+}
+
+#[tauri::command]
 fn db_path(state: State<AppState>) -> String {
     state.db_path.display().to_string()
 }
@@ -127,6 +137,8 @@ pub fn run() {
             get_setting,
             set_setting,
             db_path,
+            get_profile,
+            set_profile,
             export_weekly
         ])
         .run(tauri::generate_context!())
