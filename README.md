@@ -118,6 +118,8 @@ SQLite 数据库位于系统应用数据目录下的 `workbench.db`（macOS：`~
 - iOS / Android 未构建：Tauri 2 工程结构可扩展，但需对应平台工具链与签名，后续再做。
 - 应用未签名（见上）。
 
+构建产物在 GitHub Actions 的 macOS 构建 artifact（`personal-workbench-macos`）中下载。
+
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
