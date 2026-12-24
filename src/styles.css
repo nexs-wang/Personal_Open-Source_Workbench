@@ -74,3 +74,36 @@ pre { white-space: pre-wrap; font-family: ui-monospace, "SF Mono", Menlo, monosp
 .clock { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; }
 code { background: #eef0f5; padding: 2px 6px; border-radius: 6px; word-break: break-all; }
 .empty { color: #9aa2b5; padding: 6px 2px; }
+
+/* 首页卡片网格：左上固定个人信息卡 + 可拖拽模块卡 */
+#home-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+#home-cards { display: contents; }
+.home-card { margin-bottom: 0; cursor: pointer; }
+.home-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.home-card.wide { grid-column: 1 / -1; }
+.card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.card-head h2 { margin: 0; flex: 1; }
+.drag-handle {
+  background: none; color: #9aa2b5; padding: 2px 6px; font-size: 15px;
+  cursor: grab; border-radius: 6px; line-height: 1;
+}
+.drag-handle:hover { background: #eef0f5; color: #39415a; }
+.drag-handle:active { cursor: grabbing; }
+.home-card.dragging { opacity: .45; outline: 2px dashed #2563eb; }
+.home-card.drag-over { outline: 2px solid #2563eb; outline-offset: 2px; }
+.profile-card { background: linear-gradient(135deg, #1c2333, #28324a); color: #eef2ff; border: 0; }
+.profile-card .sub { color: #aeb9d4; }
+.profile-row { display: flex; gap: 14px; align-items: center; }
+.avatar {
+  width: 56px; height: 56px; flex: none; border-radius: 50%;
+  background: #2563eb; color: #fff; font-size: 24px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.avatar.big { width: 80px; height: 80px; font-size: 34px; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.profile-name { font-size: 17px; font-weight: 700; }
+.quick-add { display: flex; gap: 8px; margin-bottom: 10px; }
+.quick-add input { flex: 1; min-width: 0; }
+.quick-add input[type="date"] { flex: none; width: 138px; }
+.card-section { font-size: 12px; color: #7a8299; margin: 10px 0 2px; }
+@media (max-width: 900px) { #home-grid { grid-template-columns: 1fr; } }
