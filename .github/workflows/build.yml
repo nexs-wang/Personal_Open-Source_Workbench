@@ -1,0 +1,40 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: core 单元测试
+        run: cargo test -p workbench-core
+      - name: 前端 JS 语法检查
+        run: node --check src/app.js
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - name: 生成图标（仓库不提交二进制）
+        run: python3 scripts/make_icons.py
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: 构建 macOS .app / .dmg
+        run: cargo tauri build --bundles app,dmg
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-workbench-macos
+          path: |
+            target/release/bundle/macos/*.app
+            target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
