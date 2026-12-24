@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use workbench_core::{HomeData, Page, Profile, Store, Task, WeeklyReport, WorkRecord};
+use workbench_core::{HomeData, Page, Profile, Shortcut, Store, Task, WeeklyReport, WorkRecord};
 
 struct AppState {
     store: Store,
@@ -111,6 +111,116 @@ fn export_weekly(app: tauri::AppHandle, state: State<AppState>, date: String) ->
     Ok(path.display().to_string())
 }
 
+
+// ----- 软件快捷方式 -----
+#[derive(serde::Serialize)]
+struct InstalledApp {
+    name: String,
+    path: String,
+}
+
+fn scan_dir_apps(dir: &std::path::Path, ext: &str, out: &mut Vec<InstalledApp>, depth: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') { continue; }
+        if path.extension().map(|x| x == ext).unwrap_or(false) {
+            let display = name.trim_end_matches(&format!(".{ext}")).to_string();
+            out.push(InstalledApp { name: display, path: path.display().to_string() });
+        } else if depth > 0 && path.is_dir() {
+            scan_dir_apps(&path, ext, out, depth - 1);
+        }
+    }
+}
+
+/// 列出已安装软件：macOS 扫 .app；Windows 扫开始菜单 .lnk；Linux 扫 .desktop
+#[tauri::command]
+fn list_installed_apps() -> Vec<InstalledApp> {
+    let mut out = Vec::new();
+    #[allow(unused_variables)]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    {
+        scan_dir_apps(std::path::Path::new("/Applications"), "app", &mut out, 1);
+        scan_dir_apps(std::path::Path::new("/System/Applications"), "app", &mut out, 1);
+        if let Some(h) = &home { scan_dir_apps(&h.join("Applications"), "app", &mut out, 1); }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pd) = std::env::var_os("ProgramData") {
+            scan_dir_apps(&PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"), "lnk", &mut out, 3);
+        }
+        if let Some(ad) = std::env::var_os("APPDATA") {
+            scan_dir_apps(&PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"), "lnk", &mut out, 3);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        scan_dir_apps(std::path::Path::new("/usr/share/applications"), "desktop", &mut out, 0);
+        if let Some(h) = &home { scan_dir_apps(&h.join(".local/share/applications"), "desktop", &mut out, 0); }
+        // .desktop 用文件名作显示名不够友好，尝试读 Name=
+        for app in out.iter_mut() {
+            if let Ok(text) = std::fs::read_to_string(&app.path) {
+                for line in text.lines() {
+                    if let Some(n) = line.strip_prefix("Name=") { app.name = n.trim().to_string(); break; }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
+#[tauri::command]
+fn list_shortcuts(state: State<AppState>) -> CmdResult<Vec<Shortcut>> {
+    state.store.list_shortcuts()
+}
+
+#[tauri::command]
+fn add_shortcut(state: State<AppState>, name: String, path: String) -> CmdResult<i64> {
+    // 手动填写的路径也校验存在，避免加进无效/伪造路径
+    if !std::path::Path::new(path.trim()).exists() {
+        return Err(format!("路径不存在：{}", path.trim()));
+    }
+    state.store.add_shortcut(&name, &path)
+}
+
+#[tauri::command]
+fn delete_shortcut(state: State<AppState>, id: i64) -> CmdResult<()> {
+    state.store.delete_shortcut(id)
+}
+
+/// 打开快捷方式指向的软件。只按 id 查库中路径，参数数组传参，不拼 shell。
+#[tauri::command]
+fn open_shortcut(state: State<AppState>, id: i64) -> CmdResult<()> {
+    let sc = state.store.get_shortcut(id)?;
+    let path = std::path::Path::new(&sc.path);
+    if !path.exists() {
+        return Err(format!("软件不存在或已被移动：{}", sc.path));
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = std::process::Command::new("open"); c.arg(&sc.path); c };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        // 路径经环境变量传递，脚本为固定字符串，避免 cmd 引号注入
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", "Start-Process -FilePath $env:WORKBENCH_APP_PATH"])
+            .env("WORKBENCH_APP_PATH", &sc.path);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = { let mut c = std::process::Command::new("gio"); c.args(["open", &sc.path]); c };
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    return Err("当前平台不支持打开软件".into());
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        cmd.spawn().map_err(|e| format!("打开失败：{e}"))?;
+        Ok(())
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -139,7 +249,12 @@ pub fn run() {
             db_path,
             get_profile,
             set_profile,
-            export_weekly
+            export_weekly,
+            list_installed_apps,
+            list_shortcuts,
+            add_shortcut,
+            delete_shortcut,
+            open_shortcut
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
