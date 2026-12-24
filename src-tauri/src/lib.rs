@@ -217,8 +217,20 @@ fn open_shortcut(state: State<AppState>, id: i64) -> CmdResult<()> {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         cmd.spawn().map_err(|e| format!("打开失败：{e}"))?;
+        let _ = state.store.mark_shortcut_opened(id);
         Ok(())
     }
+}
+
+/// 本地数据库真实占用字节数（主文件 + WAL + SHM）
+#[tauri::command]
+fn db_size(state: State<AppState>) -> u64 {
+    let mut total = 0u64;
+    for suffix in ["", "-wal", "-shm"] {
+        let p = format!("{}{}", state.db_path.display(), suffix);
+        if let Ok(m) = std::fs::metadata(&p) { total += m.len(); }
+    }
+    total
 }
 
 pub fn run() {
@@ -254,7 +266,8 @@ pub fn run() {
             list_shortcuts,
             add_shortcut,
             delete_shortcut,
-            open_shortcut
+            open_shortcut,
+            db_size
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
