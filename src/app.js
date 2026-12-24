@@ -50,26 +50,40 @@ document.querySelectorAll("[data-back]").forEach((b) =>
   b.addEventListener("click", () => showView("home")));
 $("#settings-btn").addEventListener("click", () => showView("settings"));
 
-// ---------- 首页：固定个人信息卡 + 可拖拽模块卡 ----------
-// 拖拽：Pointer Events 手写（HTML5 draggable 在 Tauri WebView 里失效，上一版拖不动）。
-// 整卡非交互区域按下、移动超阈值才算拖拽；否则算点击。顺序存 settings.home_card_order。
-const HOME_CARDS = [
-  { id: "tasks", title: "任务", goto: "tasks" },
-  { id: "today", title: "今日工作记录", goto: "records" },
-  { id: "apps", title: "软件", goto: null },
-];
-let homeOrder = null;
-async function loadHomeOrder() {
-  if (homeOrder) return homeOrder;
-  let saved = [];
-  try { saved = JSON.parse(await invoke("get_setting", { key: "home_card_order" }) || "[]"); } catch (_) {}
-  const ids = HOME_CARDS.map((c) => c.id);
-  homeOrder = [...saved.filter((id) => ids.includes(id)),
-               ...ids.filter((id) => !saved.includes(id))];
-  return homeOrder;
+// ---------- 首页三栏卡片（参考图排版） ----------
+// 左：固定个人信息卡 + 快捷操作/常用工具/存储空间（同栏可拖）
+// 中：今日任务/最近使用/今日工作记录（同栏可拖）
+// 右：日期天气/快捷入口（同栏可拖）
+// 拖拽：Pointer Events 手写，整卡非交互区域按下、移动超阈值才算拖拽；顺序存 settings.home_layout_v2。
+const HOME_COLS = {
+  left: ["quick-actions", "common-tools", "storage"],
+  mid: ["tasks", "recent", "today"],
+  right: ["weather", "quick-entry"],
+};
+const CARD_DEFS = {
+  "quick-actions": { title: "快捷操作", icon: "⚡", goto: null },
+  "common-tools": { title: "常用工具", icon: "★", goto: null },
+  "storage": { title: "存储空间", icon: "◔", goto: "settings" },
+  "tasks": { title: "今日任务", icon: "☑", goto: "tasks" },
+  "recent": { title: "最近使用", icon: "◷", goto: null },
+  "today": { title: "今日工作记录", icon: "✎", goto: "records" },
+  "weather": { title: "", icon: "", goto: null },
+  "quick-entry": { title: "快捷入口", icon: "▦", goto: null },
+};
+let homeLayout = null;
+async function loadHomeLayout() {
+  if (homeLayout) return homeLayout;
+  let saved = {};
+  try { saved = JSON.parse(await invoke("get_setting", { key: "home_layout_v2" }) || "{}"); } catch (_) {}
+  homeLayout = {};
+  for (const [col, ids] of Object.entries(HOME_COLS)) {
+    const s = Array.isArray(saved[col]) ? saved[col] : [];
+    homeLayout[col] = [...s.filter((id) => ids.includes(id)), ...ids.filter((id) => !s.includes(id))];
+  }
+  return homeLayout;
 }
-async function saveHomeOrder() {
-  try { await invoke("set_setting", { key: "home_card_order", value: JSON.stringify(homeOrder) }); }
+async function saveHomeLayout() {
+  try { await invoke("set_setting", { key: "home_layout_v2", value: JSON.stringify(homeLayout) }); }
   catch (_) { /* 浏览器预览无后端时仅本次会话生效 */ }
 }
 function avatarHtml(el, profile) {
@@ -85,52 +99,60 @@ async function loadProfileCard() {
   $("#home-profile-email").textContent = p.email || "";
   return p;
 }
-function homeCardEl(def) {
+function homeCardEl(id) {
+  const def = CARD_DEFS[id];
   const el = document.createElement("article");
-  el.className = "card home-card" + (def.wide ? " wide" : "");
-  el.dataset.cardId = def.id;
+  el.className = "card home-card" + (id === "weather" ? " weather-card" : "");
+  el.dataset.cardId = id;
   el.tabIndex = 0;
-  el.setAttribute("role", "button");
-  el.setAttribute("aria-label", def.title + (def.goto ? "，点击进入详情" : ""));
-  el.innerHTML = `<div class="card-head"><h2>${def.title}</h2>
-    <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+←/→）"
-      aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
-    <div class="card-body"></div>`;
-  // 点击卡片进详情：交互元素（输入/按钮/勾选/分页/手柄）不触发
+  if (id === "weather") {
+    el.innerHTML = `<div class="weather-inner card-body"></div>`;
+  } else {
+    el.innerHTML = `<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${def.title}</h2>
+      ${def.goto || id === "recent" ? `<button class="more-link" data-more="${id}">更多 ›</button>` : ""}
+      <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+↑/↓）"
+        aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
+      <div class="card-body"></div>`;
+  }
+  el.setAttribute("aria-label", (def.title || "日期天气") + (def.goto ? "，点击进入详情" : ""));
   el.addEventListener("click", (e) => {
-    if (Date.now() < suppressClickUntil) return; // 刚拖拽完，吞掉这次点击
-    if (!def.goto) return;
+    if (Date.now() < suppressClickUntil) return;
     if (e.target.closest("input,button,select,textarea,a,label,.pager")) return;
-    showView(def.goto);
+    if (def.goto) showView(def.goto);
   });
   el.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && def.goto && e.target === el) showView(def.goto);
   });
-  const handle = el.querySelector(".drag-handle");
-  handle.addEventListener("keydown", async (e) => {
-    if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
-    e.preventDefault();
-    const i = homeOrder.indexOf(def.id);
-    const j = i + (e.key === "ArrowLeft" ? -1 : 1);
-    if (j < 0 || j >= homeOrder.length) return;
-    [homeOrder[i], homeOrder[j]] = [homeOrder[j], homeOrder[i]];
-    await saveHomeOrder(); renderHomeCards(); loadHome();
-    document.querySelector(`[data-card-id="${def.id}"] .drag-handle`)?.focus();
+  const more = el.querySelector("[data-more]");
+  if (more) more.addEventListener("click", () => {
+    if (id === "recent") { document.querySelector('[data-card-id="quick-entry"]')?.scrollIntoView({ behavior: "smooth" }); toggleAppPicker(true); }
+    else if (def.goto) showView(def.goto);
   });
-  attachPointerDrag(el, def);
+  const handle = el.querySelector(".drag-handle");
+  if (handle) handle.addEventListener("keydown", async (e) => {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const col = Object.keys(HOME_COLS).find((c) => homeLayout[c].includes(id));
+    const i = homeLayout[col].indexOf(id);
+    const j = i + (e.key === "ArrowUp" ? -1 : 1);
+    if (j < 0 || j >= homeLayout[col].length) return;
+    [homeLayout[col][i], homeLayout[col][j]] = [homeLayout[col][j], homeLayout[col][i]];
+    await saveHomeLayout(); renderHomeCards(); loadHome();
+    document.querySelector(`[data-card-id="${id}"] .drag-handle`)?.focus();
+  });
+  attachPointerDrag(el, id);
   return el;
 }
 
-// ---------- Pointer Events 拖拽 ----------
-// 按下记录起点；移动 >6px 才进入拖拽：原位留占位框，卡片 fixed 跟随指针，
-// 指针移到哪张卡上占位就换到哪；松手落位并保存顺序。交互元素上不启动。
+// Pointer 拖拽：同栏内排序（占位框只在所属栏内移动）
 let suppressClickUntil = 0;
-function attachPointerDrag(el, def) {
+function attachPointerDrag(el, id) {
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest("input,select,textarea,a,label,.pager,.app-tile,.app-del")) return;
-    // 按钮默认不拖，但拖拽手柄本身可以
+    if (e.target.closest("input,select,textarea,a,label,.pager,.tile,.app-del,.recent-row,.task-check,.star-btn")) return;
     if (e.target.closest("button") && !e.target.closest(".drag-handle")) return;
+    const colEl = el.closest(".col-cards");
+    if (!colEl) return;
     const startX = e.clientX, startY = e.clientY;
     const rect = el.getBoundingClientRect();
     let dragging = false, placeholder = null;
@@ -151,18 +173,13 @@ function attachPointerDrag(el, def) {
       ev.preventDefault();
       el.style.left = (rect.left + ev.clientX - startX) + "px";
       el.style.top = (rect.top + ev.clientY - startY) + "px";
-      // 找指针下（中心判定）的其它卡片，移动占位
-      const wrap = $("#home-cards");
-      const siblings = [...wrap.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
+      const siblings = [...colEl.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
       let placed = false;
       for (const sib of siblings) {
         const r = sib.getBoundingClientRect();
-        // 行优先：指针在该行上方，或同一行内在卡片中心左侧 => 插到它前面
-        const before = ev.clientY < r.top ||
-          (ev.clientY <= r.bottom && ev.clientX < r.left + r.width / 2);
-        if (before) { wrap.insertBefore(placeholder, sib); placed = true; break; }
+        if (ev.clientY < r.top + r.height / 2) { colEl.insertBefore(placeholder, sib); placed = true; break; }
       }
-      if (!placed) wrap.appendChild(placeholder);
+      if (!placed) colEl.appendChild(placeholder);
     };
     const onUp = async () => {
       el.removeEventListener("pointermove", onMove);
@@ -173,9 +190,9 @@ function attachPointerDrag(el, def) {
       placeholder.replaceWith(el);
       el.classList.remove("dragging");
       el.style.width = el.style.left = el.style.top = "";
-      homeOrder = [...$("#home-cards").querySelectorAll(".home-card")]
+      homeLayout[colEl.dataset.col] = [...colEl.querySelectorAll(".home-card")]
         .map((c) => c.dataset.cardId).filter(Boolean);
-      await saveHomeOrder();
+      await saveHomeLayout();
     };
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerup", onUp);
@@ -183,43 +200,120 @@ function attachPointerDrag(el, def) {
   });
 }
 function renderHomeCards() {
-  const wrap = $("#home-cards");
-  wrap.innerHTML = "";
-  for (const id of homeOrder) {
-    const def = HOME_CARDS.find((c) => c.id === id);
-    if (def) wrap.appendChild(homeCardEl(def));
+  for (const col of Object.keys(HOME_COLS)) {
+    const wrap = document.querySelector(`.col-cards[data-col="${col}"]`);
+    wrap.innerHTML = "";
+    for (const id of homeLayout[col]) wrap.appendChild(homeCardEl(id));
   }
 }
 const cardBody = (id) => document.querySelector(`[data-card-id="${id}"] .card-body`);
+const appInitial = (name) => esc((name || "?").trim().charAt(0).toUpperCase() || "?");
+const TINTS = ["", "tint-green", "tint-orange", "tint-purple"];
+function relTime(s) {
+  if (!s) return "";
+  const t = new Date(s.replace(" ", "T"));
+  const diff = Date.now() - t.getTime();
+  if (isNaN(diff)) return "";
+  const m = Math.floor(diff / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m}分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}小时前`;
+  const d = Math.floor(h / 24);
+  return d < 30 ? `${d}天前` : s.slice(0, 10);
+}
+function duePill(due) {
+  if (!due) return "";
+  const t = today(), tm = addDays(t, 1);
+  if (due < t) return `<span class="due-pill overdue">已逾期</span>`;
+  if (due === t) return `<span class="due-pill today">今天</span>`;
+  if (due === tm) return `<span class="due-pill tomorrow">明天</span>`;
+  const [, m, d] = due.split("-");
+  return `<span class="due-pill">${Number(m)}月${Number(d)}日</span>`;
+}
+
+let shortcutsCache = [];
+async function openApp(id) {
+  await invoke("open_shortcut", { id: Number(id) });
+  loadHome(); // 刷新最近使用/常用工具
+}
+function bindAppTiles(root) {
+  root.querySelectorAll("[data-open-app]").forEach((b) =>
+    b.addEventListener("click", () => guard(() => openApp(b.dataset.openApp))));
+  root.querySelectorAll("[data-del-app]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      await invoke("delete_shortcut", { id: Number(b.dataset.delApp) });
+      toast("快捷方式已删除"); loadHome();
+    })));
+}
+
 async function loadHome() {
-  $("#home-date").textContent = today();
-  await loadHomeOrder();
-  if (!$("#home-cards").children.length) renderHomeCards();
+  await loadHomeLayout();
+  if (!document.querySelector("#col-mid .home-card")) renderHomeCards();
   await loadProfileCard();
+  renderWeatherCard();
   let h;
   try {
     h = await invoke("home", { today: today(), feedPage: 1, feedSize: 1 });
+    shortcutsCache = await invoke("list_shortcuts");
   } catch (_) {
-    // 无 Tauri 后端（浏览器预览）：卡片结构照常显示，不白屏
-    document.querySelectorAll("#home-cards .card-body").forEach((b) =>
-      b.innerHTML = '<p class="empty">浏览器预览模式：数据需在桌面应用中查看</p>');
+    document.querySelectorAll(".col-cards .card-body").forEach((b) => {
+      if (!b.closest('[data-card-id="weather"]'))
+        b.innerHTML = '<p class="empty">浏览器预览模式：数据需在桌面应用中查看</p>';
+    });
     return;
   }
-  const taskLi = (t) => `<li><input type="checkbox" data-task-done="${t.id}" ${t.done ? "checked" : ""}>
-    <span class="grow ${t.done ? "done-text" : ""}">${esc(t.title)}</span>${priTag(t.priority)}
-    ${t.due_date ? `<span class="sub">截止 ${esc(t.due_date)}</span>` : ""}</li>`;
-  // 任务卡：卡内快速新建 + 待完成/已完成分区（排序：截止升序在前，无截止按创建时间倒序）
+
+  // 左：快捷操作（应用内动作）
+  cardBody("quick-actions").innerHTML = `<div class="tile-grid">
+    <button class="tile" data-act="new-task"><span class="tile-icon">＋</span><span class="tile-name">新建任务</span></button>
+    <button class="tile tint-green" data-act="new-record"><span class="tile-icon">✎</span><span class="tile-name">写工作记录</span></button>
+    <button class="tile tint-orange" data-act="weekly"><span class="tile-icon">▤</span><span class="tile-name">本周周报</span></button>
+    <button class="tile tint-purple" data-act="settings"><span class="tile-icon">⚙</span><span class="tile-name">设置中心</span></button>
+  </div>`;
+  cardBody("quick-actions").querySelectorAll("[data-act]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const act = b.dataset.act;
+      if (act === "new-task") { showView("tasks"); setTimeout(() => document.querySelector('#task-form [name="title"]')?.focus(), 50); }
+      else if (act === "new-record") { showView("records"); setTimeout(() => document.querySelector('#record-form [name="content"]')?.focus(), 50); }
+      else if (act === "weekly") showView("weekly");
+      else showView("settings");
+    }));
+
+  // 左：常用工具（按打开次数排序的软件前 4）
+  const common = [...shortcutsCache].sort((a, b) => b.open_count - a.open_count || a.id - b.id).slice(0, 4);
+  cardBody("common-tools").innerHTML = common.length ? `<div class="tile-grid">${common.map((sc, i) => `
+    <button class="tile ${TINTS[i % 4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}">
+      <span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name">${esc(sc.name)}</span>
+    </button>`).join("")}</div>`
+    : '<p class="empty">在「快捷入口」添加软件后，常用的会出现在这里</p>';
+
+  // 左：存储空间（本地数据库真实大小，进度条以 100MB 为参考上限）
+  let bytes = 0;
+  try { bytes = await invoke("db_size"); } catch (_) {}
+  const fmtBytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
+  const pct = Math.min(100, bytes / (100 * 1048576) * 100);
+  cardBody("storage").innerHTML = `
+    <div class="storage-bar"><div class="storage-fill" style="width:${pct.toFixed(2)}%"></div></div>
+    <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`;
+
+  // 中：今日任务（勾选、日期胶囊、星标=高优先级、卡内快速新建）
+  const taskRow = (t) => `<div class="task-row">
+    <button class="task-check ${t.done ? "done" : ""}" data-task-toggle="${t.id}" data-done="${t.done ? 1 : 0}"
+      aria-label="${t.done ? "取消完成" : "完成"}：${esc(t.title)}">${t.done ? "✓" : ""}</button>
+    <span class="task-title ${t.done ? "done-text" : ""}">${esc(t.title)}</span>
+    ${duePill(t.due_date)}
+    <button class="star-btn ${t.priority === 2 ? "on" : ""}" data-task-star="${t.id}"
+      title="星标（高优先级）" aria-label="切换星标：${esc(t.title)}">${t.priority === 2 ? "★" : "☆"}</button>
+  </div>`;
+  const allTasks = [...h.pending_tasks, ...h.done_tasks];
   cardBody("tasks").innerHTML = `
+    ${allTasks.map(taskRow).join("") || '<p class="empty">暂无任务，在下面快速新建</p>'}
     <form class="quick-add" id="quick-task-form">
       <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
       <input name="due_date" type="date" aria-label="截止日期（可选）">
       <button type="submit">添加</button>
-    </form>
-    <div class="card-section">待完成（按截止时间排序）</div>
-    <ul class="list">${h.pending_tasks.map(taskLi).join("") || '<li class="empty">暂无待完成任务</li>'}</ul>
-    <div class="card-section">已完成</div>
-    <ul class="list">${h.done_tasks.map(taskLi).join("") || '<li class="empty">暂无已完成任务</li>'}</ul>
-    <div class="sub" style="margin-top:8px">点击卡片查看全部任务</div>`;
+    </form>`;
   $("#quick-task-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -229,72 +323,87 @@ async function loadHome() {
       toast("任务已添加"); loadHome();
     });
   });
+  cardBody("tasks").querySelectorAll("[data-task-toggle]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      await invoke("set_task_done", { id: Number(b.dataset.taskToggle), done: b.dataset.done !== "1" });
+      loadHome();
+    })));
+  cardBody("tasks").querySelectorAll("[data-task-star]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      const t = allTasks.find((x) => x.id === Number(b.dataset.taskStar));
+      if (!t) return;
+      await invoke("update_task", { id: t.id, title: t.title, notes: t.notes || "",
+        priority: t.priority === 2 ? 1 : 2, dueDate: t.due_date || null });
+      loadHome();
+    })));
+
+  // 中：最近使用（最近打开的软件，真实 last_opened_at）
+  const recent = shortcutsCache.filter((s) => s.last_opened_at)
+    .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at)).slice(0, 5);
+  cardBody("recent").innerHTML = recent.length ? recent.map((sc, i) => `
+    <button class="recent-row" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}">
+      <span class="recent-icon" style="background:${["linear-gradient(145deg,#3b82f6,#2563eb)","linear-gradient(145deg,#34d399,#059669)","linear-gradient(145deg,#fbbf24,#f59e0b)","linear-gradient(145deg,#a78bfa,#7c3aed)"][i % 4]}">${appInitial(sc.name)}</span>
+      <span class="recent-name">${esc(sc.name)}</span>
+      <span class="recent-time">${relTime(sc.last_opened_at)}</span>
+    </button>`).join("")
+    : '<p class="empty">打开过软件后，这里会显示最近使用</p>';
+
+  // 中：今日工作记录
   cardBody("today").innerHTML = `<ul class="list">${h.today_records.map((r) =>
     `<li><span class="tag">${esc(r.project || "未分类")}</span><span class="grow">${esc(r.content)}</span>
      <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span></li>`).join("")
     || '<li class="empty">今天还没有记录，点击卡片去添加</li>'}</ul>`;
-  bindTaskCheckboxes($("#view-home"), loadHome);
-  await loadAppsCard();
+
+  // 右：快捷入口（全部软件 + 添加）
+  renderQuickEntry();
+  bindAppTiles($("#view-home"));
 }
 
-// ---------- 软件快捷方式卡 ----------
-let installedCache = null;
-async function loadAppsCard() {
-  const body = cardBody("apps");
+function renderQuickEntry() {
+  const body = cardBody("quick-entry");
   if (!body) return;
-  let shortcuts = [];
-  try { shortcuts = await invoke("list_shortcuts"); } catch (_) {}
-  body.innerHTML = `
-    <div class="app-grid">${shortcuts.map((sc) => `
-      <div class="app-item">
-        <button class="app-tile" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}（${esc(sc.path)}）">
-          <span class="app-icon">${esc((sc.name || "?").trim().charAt(0).toUpperCase())}</span>
-          <span class="app-name">${esc(sc.name)}</span>
+  body.innerHTML = `<div class="tile-grid">
+    ${shortcutsCache.map((sc, i) => `
+      <div class="tile-wrap">
+        <button class="tile ${TINTS[i % 4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}（${esc(sc.path)}）" style="width:100%">
+          <span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name">${esc(sc.name)}</span>
         </button>
         <button class="app-del" data-del-app="${sc.id}" title="删除快捷方式" aria-label="删除${esc(sc.name)}快捷方式">×</button>
-      </div>`).join("") || '<p class="empty">还没有软件，点下面「添加软件」</p>'}
-    </div>
-    <div class="toolbar" style="margin:10px 0 0">
-      <button class="ghost" id="app-add-toggle">＋ 添加软件</button>
-    </div>
-    <div id="app-picker" hidden>
-      <input id="app-search" placeholder="搜索已安装软件…" style="width:100%;margin:8px 0">
-      <ul class="list app-list" id="app-installed"><li class="empty">正在扫描已安装软件…</li></ul>
-      <form class="quick-add" id="app-manual-form" style="margin-top:10px">
-        <input name="name" placeholder="名称" required aria-label="软件名称">
-        <input name="path" placeholder="手动填路径，如 /Applications/Safari.app" required aria-label="软件路径">
-        <button type="submit">添加</button>
-      </form>
-    </div>`;
-  body.querySelectorAll("[data-open-app]").forEach((b) =>
-    b.addEventListener("click", () => guard(async () => {
-      await invoke("open_shortcut", { id: Number(b.dataset.openApp) });
-    })));
-  body.querySelectorAll("[data-del-app]").forEach((b) =>
-    b.addEventListener("click", () => guard(async () => {
-      await invoke("delete_shortcut", { id: Number(b.dataset.delApp) });
-      toast("快捷方式已删除"); loadAppsCard();
-    })));
-  $("#app-add-toggle").addEventListener("click", async () => {
-    const picker = $("#app-picker");
-    picker.hidden = !picker.hidden;
-    if (picker.hidden) return;
-    if (!installedCache) {
-      try { installedCache = await invoke("list_installed_apps"); }
-      catch (_) { installedCache = []; }
-    }
-    renderInstalled("");
-    $("#app-search").focus();
-  });
+      </div>`).join("")}
+    <button class="tile" id="app-add-toggle"><span class="tile-icon">＋</span><span class="tile-name">添加软件</span></button>
+  </div>
+  <div id="app-picker" hidden>
+    <input id="app-search" placeholder="搜索已安装软件…" style="width:100%;margin:10px 0 8px">
+    <ul class="list app-list" id="app-installed"><li class="empty">正在扫描已安装软件…</li></ul>
+    <form class="quick-add" id="app-manual-form">
+      <input name="name" placeholder="名称" required aria-label="软件名称">
+      <input name="path" placeholder="手动填路径，如 /Applications/Safari.app" required aria-label="软件路径">
+      <button type="submit">添加</button>
+    </form>
+  </div>`;
+  $("#app-add-toggle").addEventListener("click", () => toggleAppPicker());
   $("#app-search").addEventListener("input", (e) => renderInstalled(e.target.value));
   $("#app-manual-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     guard(async () => {
       await invoke("add_shortcut", { name: fd.get("name"), path: fd.get("path") });
-      toast("软件已添加"); loadAppsCard();
+      toast("软件已添加"); loadHome();
     });
   });
+}
+let installedCache = null;
+async function toggleAppPicker(forceOpen) {
+  const picker = $("#app-picker");
+  if (!picker) return;
+  picker.hidden = forceOpen ? false : !picker.hidden;
+  if (picker.hidden) return;
+  if (!installedCache) {
+    try { installedCache = await invoke("list_installed_apps"); }
+    catch (_) { installedCache = []; }
+  }
+  renderInstalled("");
+  $("#app-search")?.focus();
 }
 function renderInstalled(q) {
   const list = $("#app-installed");
@@ -309,9 +418,102 @@ function renderInstalled(q) {
   list.querySelectorAll("[data-add-app]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       await invoke("add_shortcut", { name: b.dataset.addName, path: b.dataset.addApp });
-      toast("软件已添加"); loadAppsCard();
+      toast("软件已添加"); loadHome();
     })));
 }
+
+// ---------- 日期天气卡（真实日期+农历；天气手动刷新+缓存） ----------
+const LUNAR_INFO = [0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
+0x04ae0,0x0a5b6,0x0a4d0,0x0d250,0x1d255,0x0b540,0x0d6a0,0x0ada2,0x095b0,0x14977,0x04970,0x0a4b0,
+0x0b4b5,0x06a50,0x06d40,0x1ab54,0x02b60,0x09570,0x052f2,0x04970,0x06566,0x0d4a0,0x0ea50,0x06e95,
+0x05ad0,0x02b60,0x186e3,0x092e0,0x1c8d7,0x0c950,0x0d4a0,0x1d8a6,0x0b550,0x056a0,0x1a5b4,0x025d0,
+0x092d0,0x0d2b2,0x0a950,0x0b557,0x06ca0,0x0b550,0x15355,0x04da0,0x0a5b0,0x14573,0x052b0,0x0a9a8,
+0x0e950,0x06aa0,0x0aea6,0x0ab50,0x04b60,0x0aae4,0x0a570,0x05260,0x0f263,0x0d950,0x05b57,0x056a0,
+0x096d0,0x04dd5,0x04ad0,0x0a4d0,0x0d4d4,0x0d250,0x0d558,0x0b540,0x0b6a0,0x195a6,0x095b0,0x049b0,
+0x0a974,0x0a4b0,0x0b27a,0x06a50,0x06d40,0x0af46,0x0ab60,0x09570,0x04af5,0x04970,0x064b0,0x074a3,
+0x0ea50,0x06b58,0x055c0,0x0ab60,0x096d5,0x092e0,0x0c960,0x0d954,0x0d4a0,0x0da50,0x07552,0x056a0,
+0x0abb7,0x025d0,0x092d0,0x0cab5,0x0a950,0x0b4a0,0x0baa4,0x0ad50,0x055d9,0x04ba0,0x0a5b0,0x15176,
+0x052b0,0x0a930,0x07954,0x06aa0,0x0ad50,0x05b52,0x04b60,0x0a6e6,0x0a4e0,0x0d260,0x0ea65,0x0d530,
+0x05aa0,0x076a3,0x096d0,0x04afb,0x04ad0,0x0a4d0,0x1d0b6,0x0d250,0x0d520,0x0dd45,0x0b5a0,0x056d0,
+0x055b2,0x049b0,0x0a577,0x0a4b0,0x0aa50,0x1b255,0x06d20,0x0ada0];
+function lunarText(date) {
+  // 农历查表算法（1900-2100），基准 1900-01-31 为农历正月初一
+  const base = Date.UTC(1900, 0, 31);
+  let offset = Math.floor((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - base) / 86400000);
+  if (offset < 0) return "";
+  let year = 1900, yearDays = 0;
+  const leapMonth = (y) => LUNAR_INFO[y - 1900] & 0xf;
+  const leapDays = (y) => leapMonth(y) ? ((LUNAR_INFO[y - 1900] & 0x10000) ? 30 : 29) : 0;
+  const monthDays = (y, m) => (LUNAR_INFO[y - 1900] & (0x10000 >> m)) ? 30 : 29;
+  const totalDays = (y) => {
+    let sum = 348;
+    for (let i = 0x8000; i > 0x8; i >>= 1) sum += (LUNAR_INFO[y - 1900] & i) ? 1 : 0;
+    return sum + leapDays(y);
+  };
+  while (year < 2100 && offset >= (yearDays = totalDays(year))) { offset -= yearDays; year++; }
+  const leap = leapMonth(year);
+  let month = 1, isLeap = false;
+  while (month <= 12) {
+    let md = isLeap ? leapDays(year) : monthDays(year, month);
+    if (offset < md) break;
+    offset -= md;
+    if (leap && month === leap && !isLeap) { isLeap = true; }
+    else { if (isLeap) isLeap = false; month++; }
+  }
+  const months = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
+  const dayNames = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+    "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+    "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+  return `农历${isLeap ? "闰" : ""}${months[month - 1]}月${dayNames[offset]}`;
+}
+const WEATHER_DESC = (code) =>
+  code === 0 ? ["☀️", "晴"] : code <= 2 ? ["🌤️", "多云"] : code === 3 ? ["☁️", "阴"] :
+  code === 45 || code === 48 ? ["🌫️", "雾"] : code >= 51 && code <= 57 ? ["🌦️", "毛毛雨"] :
+  code >= 61 && code <= 67 ? ["🌧️", "雨"] : code >= 71 && code <= 77 ? ["🌨️", "雪"] :
+  code >= 80 && code <= 82 ? ["🌦️", "阵雨"] : code >= 85 ? ["⛈️", "雷阵雨"] : ["🌡️", "未知"];
+async function renderWeatherCard() {
+  const body = cardBody("weather");
+  if (!body) return;
+  const now = new Date();
+  const week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][now.getDay()];
+  let cache = null, city = "上海";
+  try {
+    cache = JSON.parse(await invoke("get_setting", { key: "weather_cache" }) || "null");
+    city = (await invoke("get_setting", { key: "weather_city" })) || "上海";
+  } catch (_) {}
+  const w = cache && typeof cache.temp === "number" ? cache : null;
+  const [icon, desc] = w ? WEATHER_DESC(w.code) : ["🌡️", "未获取"];
+  body.innerHTML = `
+    <div class="weather-date">${now.getMonth() + 1}月${now.getDate()}日</div>
+    <div class="weather-sub">${week} · ${lunarText(now)}</div>
+    <div class="weather-now">
+      <span class="weather-icon">${icon}</span>
+      <span><span class="weather-temp">${w ? Math.round(w.temp) + "°C" : "--°C"}</span>
+      <div class="weather-desc">${esc(city)} · ${desc}${w ? ` · ${relTime(w.at)}更新` : "，点刷新获取"}</div></span>
+    </div>
+    <button class="weather-refresh" id="weather-refresh">↻ 刷新天气</button>`;
+  $("#weather-refresh").addEventListener("click", () => guard(refreshWeather));
+}
+async function refreshWeather() {
+  let lat = 31.2304, lon = 121.4737, city = "上海";
+  try {
+    lat = parseFloat(await invoke("get_setting", { key: "weather_lat" })) || lat;
+    lon = parseFloat(await invoke("get_setting", { key: "weather_lon" })) || lon;
+    city = (await invoke("get_setting", { key: "weather_city" })) || city;
+  } catch (_) {}
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code`;
+  let data = null;
+  for (let i = 0; i < 2 && !data; i++) { // 有限重试 1 次
+    try { const r = await fetch(url); if (r.ok) data = await r.json(); } catch (_) {}
+  }
+  if (!data?.current) { toast("天气获取失败，稍后再试"); return; }
+  const cache = { temp: data.current.temperature_2m, code: data.current.weather_code,
+    at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00" };
+  try { await invoke("set_setting", { key: "weather_cache", value: JSON.stringify(cache) }); } catch (_) {}
+  toast(`${city} ${Math.round(cache.temp)}°C`);
+  renderWeatherCard();
+}
+
 function bindTaskCheckboxes(root, reload) {
   root.querySelectorAll("[data-task-done]").forEach((cb) =>
     cb.addEventListener("change", () => guard(async () => {
@@ -325,6 +527,7 @@ $("#card-profile").addEventListener("click", () => showView("profile"));
 $("#card-profile").addEventListener("keydown", (e) => {
   if (e.key === "Enter") showView("profile");
 });
+
 
 // ---------- 个人信息详情 / 编辑 ----------
 let profileAvatarData = "";
@@ -481,8 +684,24 @@ loaders.weekly = loadWeekly;
 
 // ---------- 设置 ----------
 async function loadSettings() {
-  try { $("#db-path").textContent = await invoke("db_path"); } catch (_) {}
+  try {
+    $("#db-path").textContent = await invoke("db_path");
+    const f = $("#weather-form");
+    f.elements.city.value = (await invoke("get_setting", { key: "weather_city" })) || "上海";
+    f.elements.lat.value = (await invoke("get_setting", { key: "weather_lat" })) || "31.2304";
+    f.elements.lon.value = (await invoke("get_setting", { key: "weather_lon" })) || "121.4737";
+  } catch (_) {}
 }
+$("#weather-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  guard(async () => {
+    await invoke("set_setting", { key: "weather_city", value: fd.get("city") || "上海" });
+    await invoke("set_setting", { key: "weather_lat", value: String(fd.get("lat") || "31.2304") });
+    await invoke("set_setting", { key: "weather_lon", value: String(fd.get("lon") || "121.4737") });
+    toast("天气位置已保存，回首页点刷新");
+  });
+});
 loaders.settings = loadSettings;
 
 // ---------- 启动：周五自动跳周报 ----------
