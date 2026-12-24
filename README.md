@@ -1,5 +1,7 @@
 # 个人工作台（Personal Open-Source Workbench）
 
+[![build](https://github.com/nexs-wang/Personal_Open-Source_Workbench/actions/workflows/build.yml/badge.svg)](https://github.com/nexs-wang/Personal_Open-Source_Workbench/actions/workflows/build.yml)
+
 一款小巧、低内存、低 CPU 的个人工作台桌面应用：记录每天的工作、管任务、每周五自动生成周报。
 
 - **技术栈**：Tauri 2 + 系统 WebView（不捆绑浏览器内核），前端原生 HTML/CSS/JS（零框架、零构建工具），Rust 核心逻辑，SQLite 本地数据库。
