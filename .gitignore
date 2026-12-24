@@ -1,0 +1,10 @@
+/target
+**/target
+node_modules/
+.DS_Store
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+src-tauri/gen/
+src-tauri/icons/*.png
