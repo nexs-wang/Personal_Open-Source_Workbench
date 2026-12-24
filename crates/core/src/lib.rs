@@ -125,6 +125,16 @@ pub struct HomeData {
     pub feed: Page<FeedItem>,
 }
 
+/// 个人信息（存 settings 表 profile_* 键；头像为 data URL，≤512KB）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub title: String,
+    pub email: String,
+    pub bio: String,
+    pub avatar: String, // data:image/...;base64,... 或空
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WeeklyReport {
     pub monday: String,
@@ -239,7 +249,7 @@ impl Store {
         let conn = self.lock();
         let sql = format!(
             "SELECT id,title,notes,priority,done,due_date,created_at,updated_at FROM tasks {where_sql} \
-             ORDER BY done ASC, priority DESC, COALESCE(due_date,'9999-12-31') ASC, updated_at DESC LIMIT ? OFFSET ?"
+             ORDER BY done ASC, (due_date IS NULL) ASC, due_date ASC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut stmt = conn.prepare(&sql).map_err(db_err)?;
         let mut all: Vec<&dyn rusqlite::ToSql> = args.to_vec();
@@ -464,6 +474,43 @@ impl Store {
         ).map_err(db_err)?;
         Ok(())
     }
+
+    // ----- 个人信息 -----
+    pub fn get_profile(&self) -> Result<Profile> {
+        let g = |k: &str| self.get_setting(k).map(|v| v.unwrap_or_default());
+        Ok(Profile {
+            name: g("profile_name")?,
+            title: g("profile_title")?,
+            email: g("profile_email")?,
+            bio: g("profile_bio")?,
+            avatar: g("profile_avatar")?,
+        })
+    }
+
+    pub fn set_profile(&self, p: &Profile) -> Result<()> {
+        if p.name.chars().count() > 50 || p.title.chars().count() > 100
+            || p.email.chars().count() > 200 || p.bio.chars().count() > 500 {
+            return Err("个人信息字段过长".into());
+        }
+        if !p.avatar.is_empty() {
+            let ok_mime = ["data:image/png;base64,", "data:image/jpeg;base64,",
+                           "data:image/webp;base64,", "data:image/gif;base64,"]
+                .iter().any(|m| p.avatar.starts_with(m));
+            if !ok_mime {
+                return Err("头像必须是 PNG/JPEG/WebP/GIF 图片".into());
+            }
+            // base64 长度约 4/3 原始字节；上限 512KB
+            if p.avatar.len() > 512 * 1024 * 4 / 3 + 64 {
+                return Err("头像不能超过 512KB".into());
+            }
+        }
+        self.set_setting("profile_name", p.name.trim())?;
+        self.set_setting("profile_title", p.title.trim())?;
+        self.set_setting("profile_email", p.email.trim())?;
+        self.set_setting("profile_bio", p.bio.trim())?;
+        self.set_setting("profile_avatar", &p.avatar)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -529,6 +576,38 @@ mod tests {
         assert_eq!(h.feed.total, 9);
         assert_eq!(h.feed.items.len(), 5);
         assert_eq!(s.home("2026-12-24", 2, 5).unwrap().feed.items.len(), 4);
+    }
+
+    #[test]
+    fn task_time_ordering() {
+        // 规则：待完成在前；有截止的按截止升序；无截止的按创建时间倒序（新在前）；已完成殿后
+        let s = Store::open_memory().unwrap();
+        let no_due_old = s.add_task("无截止旧", "", 1, None).unwrap();
+        let due_late = s.add_task("截止晚", "", 1, Some("2026-12-30")).unwrap();
+        let due_early = s.add_task("截止早", "", 1, Some("2026-12-25")).unwrap();
+        let no_due_new = s.add_task("无截止新", "", 1, None).unwrap();
+        let done = s.add_task("已完成", "", 1, Some("2026-12-20")).unwrap();
+        s.set_task_done(done, true).unwrap();
+        let ids: Vec<i64> = s.list_tasks(None, "", 1, 10).unwrap().items.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![due_early, due_late, no_due_new, no_due_old, done]);
+    }
+
+    #[test]
+    fn profile_roundtrip_and_avatar_limit() {
+        let s = Store::open_memory().unwrap();
+        assert_eq!(s.get_profile().unwrap().name, "");
+        let p = Profile { name: " yehan ".into(), title: "开发者".into(),
+            email: "a@b.c".into(), bio: "你好".into(),
+            avatar: "data:image/png;base64,iVBORw0KGgo=".into() };
+        s.set_profile(&p).unwrap();
+        let got = s.get_profile().unwrap();
+        assert_eq!(got.name, "yehan");
+        assert_eq!(got.title, "开发者");
+        assert!(got.avatar.starts_with("data:image/png"));
+        let big = Profile { avatar: format!("data:image/png;base64,{}", "A".repeat(800_000)), ..p.clone() };
+        assert!(s.set_profile(&big).is_err());
+        let bad = Profile { avatar: "https://example.com/a.png".into(), ..p };
+        assert!(s.set_profile(&bad).is_err());
     }
 
     #[test]
