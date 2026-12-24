@@ -142,6 +142,8 @@ pub struct Shortcut {
     pub name: String,
     pub path: String,
     pub created_at: String,
+    pub last_opened_at: Option<String>,
+    pub open_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,7 +191,9 @@ CREATE TABLE IF NOT EXISTS shortcuts(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   path TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  last_opened_at TEXT,
+  open_count INTEGER NOT NULL DEFAULT 0
 );
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -202,13 +206,30 @@ impl Store {
         }
         let conn = Connection::open(path).map_err(db_err)?;
         conn.execute_batch(SCHEMA).map_err(db_err)?;
+        Self::migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
     pub fn open_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(db_err)?;
         conn.execute_batch(SCHEMA).map_err(db_err)?;
+        Self::migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    /// 旧库迁移：shortcuts 补 last_opened_at / open_count 列（已存在则跳过）
+    fn migrate(conn: &Connection) -> Result<()> {
+        let mut stmt = conn.prepare("PRAGMA table_info(shortcuts)").map_err(db_err)?;
+        let cols: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1))
+            .map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)?;
+        drop(stmt);
+        if !cols.iter().any(|c| c == "last_opened_at") {
+            conn.execute("ALTER TABLE shortcuts ADD COLUMN last_opened_at TEXT", []).map_err(db_err)?;
+        }
+        if !cols.iter().any(|c| c == "open_count") {
+            conn.execute("ALTER TABLE shortcuts ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0", []).map_err(db_err)?;
+        }
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -488,9 +509,10 @@ impl Store {
     pub fn list_shortcuts(&self) -> Result<Vec<Shortcut>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id,name,path,created_at FROM shortcuts ORDER BY id ASC").map_err(db_err)?;
+            "SELECT id,name,path,created_at,last_opened_at,open_count FROM shortcuts ORDER BY id ASC").map_err(db_err)?;
         let rows = stmt.query_map([], |r| Ok(Shortcut {
             id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, created_at: r.get(3)?,
+            last_opened_at: r.get(4)?, open_count: r.get(5)?,
         })).map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
     }
@@ -512,9 +534,18 @@ impl Store {
 
     pub fn get_shortcut(&self, id: i64) -> Result<Shortcut> {
         self.lock().query_row(
-            "SELECT id,name,path,created_at FROM shortcuts WHERE id=?1", params![id],
-            |r| Ok(Shortcut { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, created_at: r.get(3)? }),
+            "SELECT id,name,path,created_at,last_opened_at,open_count FROM shortcuts WHERE id=?1", params![id],
+            |r| Ok(Shortcut { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, created_at: r.get(3)?, last_opened_at: r.get(4)?, open_count: r.get(5)? }),
         ).map_err(|_| "快捷方式不存在".to_string())
+    }
+
+    /// 记录一次打开（最近使用/常用工具排序依据）
+    pub fn mark_shortcut_opened(&self, id: i64) -> Result<()> {
+        let n = self.lock().execute(
+            "UPDATE shortcuts SET last_opened_at=datetime('now','localtime'), open_count=open_count+1 WHERE id=?1",
+            params![id]).map_err(db_err)?;
+        if n == 0 { return Err("快捷方式不存在".into()); }
+        Ok(())
     }
 
     // ----- 设置 -----
@@ -687,6 +718,15 @@ mod tests {
         assert!(s.add_shortcut("", "/Applications/X.app").is_err());
         assert!(s.add_shortcut("X", "").is_err());
         assert!(s.add_shortcut("X", "/Applications/X.app\nrm -rf /").is_err());
+        // 打开记录：last_opened_at 与 open_count
+        assert_eq!(s.get_shortcut(id).unwrap().open_count, 0);
+        assert!(s.get_shortcut(id).unwrap().last_opened_at.is_none());
+        s.mark_shortcut_opened(id).unwrap();
+        s.mark_shortcut_opened(id).unwrap();
+        let opened = s.get_shortcut(id).unwrap();
+        assert_eq!(opened.open_count, 2);
+        assert!(opened.last_opened_at.is_some());
+        assert!(s.mark_shortcut_opened(99999).is_err());
         s.delete_shortcut(id).unwrap();
         assert_eq!(s.list_shortcuts().unwrap().len(), 1);
         assert!(s.get_shortcut(id).is_err());
