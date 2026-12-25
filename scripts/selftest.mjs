@@ -62,4 +62,34 @@ ok("URL粘贴完整地址不重复协议", buildCardUrl("https", "https://exampl
 ok("URL编辑回填https", JSON.stringify(splitCardUrl("https://example.com/x")) === JSON.stringify({protocol:"https",address:"example.com/x"}));
 ok("URL编辑回填http", JSON.stringify(splitCardUrl("http://example.com")) === JSON.stringify({protocol:"http",address:"example.com"}));
 ok("后端保留http/https校验", core.includes('u.starts_with("https://")||u.starts_with("http://")'));
+
+// 15 换背景入口：首页按钮+设置页更换，替换旧图/移除恢复/同图重选
+ok("首页换背景按钮", html.includes('id="bg-change-btn"') && html.includes('id="bg-file-home"'));
+ok("设置页更换图片", html.includes("更换图片") && html.includes('id="bg-file"'));
+ok("换背景直接替换并预览", app.includes("handleBgFile") && app.includes("直接替换旧图并预览"));
+ok("同图可重选", app.includes('e.target.value = ""; // 清空以便再次选同一张图'));
+// 16 卡片透明度：全局+每卡，纯函数实测钳制/清洗
+const styleSrc = app.slice(app.indexOf("function clampOpacity"), app.indexOf("async function loadCardStyle"));
+const { clampOpacity, sanitizeCardStyle } = new Function(styleSrc + "; return { clampOpacity, sanitizeCardStyle };")();
+ok("透明度钳制下限40", clampOpacity(10, 85) === 40);
+ok("透明度钳制上限100", clampOpacity(150, 85) === 100);
+ok("透明度非法回默认", clampOpacity("x", 85) === 85);
+const cleaned = sanitizeCardStyle({ globalOpacity: 70, cards: {
+  tasks: { opacity: 55, size: "l" }, bad: { opacity: 999, size: "xl" }, empty: {} } });
+ok("外观清洗全局", cleaned.globalOpacity === 70);
+ok("外观清洗每卡", cleaned.cards.tasks.opacity === 55 && cleaned.cards.tasks.size === "l");
+ok("外观清洗非法尺寸剔除/透明度钳制", cleaned.cards.bad.opacity === 100 && !("size" in cleaned.cards.bad));
+ok("外观空条目剔除", !("empty" in cleaned.cards));
+ok("全局透明度滑杆", html.includes('id="global-opacity"') && app.includes("applyGlobalOpacity"));
+ok("每卡外观按钮", app.includes("data-appearance") && html.includes('id="appearance-dialog"'));
+ok("编辑卡透明度滑杆", html.includes('id="card-opacity"') && app.includes("cardStyle.cards[\"custom-\" + styleCardId]"));
+ok("透明度只改底色alpha", css.includes("rgba(255,255,255,var(--card-alpha") && !/\.home-card \{[^}]*opacity:/.test(css));
+ok("外观持久化", app.includes('"card_style_v1"') && app.includes("saveCardStyle"));
+// 17 卡片大小三档：类齐全、宽度不超栏（小76%/中大100%）、跨栏保留（样式按卡id存不随栏位）
+for (const sz of ["size-s", "size-m", "size-l"]) ok(`卡片大小 ${sz}`, css.includes("." + sz));
+ok("小卡宽度不溢出", css.includes("width:76%"));
+ok("大卡不超栏宽", /\.home-card\.size-l[^{]*\{ width:100%/.test(css));
+ok("大小按卡id持久化跨栏保留", app.includes("applyCardStyle(el, id)") && app.includes("cardStyle.cards[id] = entry"));
+ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
+
 console.log(`\nselftest: ${n} passed`);
