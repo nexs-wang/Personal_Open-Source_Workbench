@@ -12,7 +12,7 @@
     <div id="toast" hidden></div>
 
     <section class="view" id="view-home">
-      <!-- 三栏布局（参考图）：左 个人/快捷操作/常用工具/存储；中 今日任务/最近使用/今日记录；右 日期天气/快捷入口 -->
+      <!-- 三栏布局（参考图）：左 个人/快捷操作/存储；中 今日任务/最近使用/今日记录；右 日期天气/快捷入口 -->
       <div id="home-grid">
         <div class="home-col" id="col-left">
           <article class="card glass profile-card" id="card-profile" data-goto="profile"
@@ -28,6 +28,7 @@
             <div class="profile-wave" aria-hidden="true"></div>
           </article>
           <div class="col-cards" data-col="left"></div>
+          <button id="create-card-btn" class="create-card-btn">＋ 创建卡片</button>
         </div>
         <div class="home-col" id="col-mid"><div class="col-cards" data-col="mid"></div></div>
         <div class="home-col" id="col-right"><div class="col-cards" data-col="right"></div></div>
@@ -126,7 +127,25 @@
       <div class="card"><h2>说明</h2>
       <p class="sub">首页三栏卡片按住拖动可在同栏内调整顺序；软件在首页「快捷入口」添加/删除；个人信息点击左上角卡片编辑。</p></div>
     </section>
-  </main>
+  
+    <dialog id="card-dialog">
+      <form method="dialog" id="card-form">
+        <h2>创建卡片</h2>
+        <label>类型 <select name="kind" id="card-kind">
+          <option value="apps">软件快捷方式卡</option><option value="link">网页链接卡</option>
+          <option value="folder">文件夹卡</option><option value="note">备忘便签卡</option>
+          <option value="countdown">倒计时卡</option><option value="clock">时钟卡</option>
+          <option value="weather">天气卡</option><option value="snippet">文本片段卡</option>
+          <option value="todo">迷你待办卡</option></select></label>
+        <label>标题 <input name="title" required maxlength="60" placeholder="卡片标题"></label>
+        <label>所在栏 <select name="col"><option value="left">左栏</option><option value="mid">中栏</option><option value="right">右栏</option></select></label>
+        <div id="card-fields"></div>
+        <p class="sub" id="card-form-error"></p>
+        <div class="toolbar" style="margin:0"><button type="submit">创建</button>
+        <button type="button" class="ghost" id="card-cancel">取消</button></div>
+      </form>
+    </dialog>
+</main>
 </div>
 <script src="app.js"></script>
 </body>
