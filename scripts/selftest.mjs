@@ -85,9 +85,10 @@ ok("每卡外观按钮", app.includes("data-appearance") && html.includes('id="a
 ok("编辑卡透明度滑杆", html.includes('id="card-opacity"') && app.includes("cardStyle.cards[\"custom-\" + styleCardId]"));
 ok("透明度只改底色alpha", css.includes("rgba(255,255,255,var(--card-alpha") && !/\.home-card \{[^}]*opacity:/.test(css));
 ok("外观持久化", app.includes('"card_style_v1"') && app.includes("saveCardStyle"));
-// 17 卡片大小三档：类齐全、宽度不超栏（小76%/中大100%）、跨栏保留（样式按卡id存不随栏位）
+// 17 卡片大小三档：类齐全、三档满栏宽（小号紧凑收紧高度、同列跟随上移不留空白）、跨栏保留
 for (const sz of ["size-s", "size-m", "size-l"]) ok(`卡片大小 ${sz}`, css.includes("." + sz));
-ok("小卡宽度不溢出", css.includes("width:76%"));
+ok("小卡满宽不留右侧空白", /\.home-card\.size-s[^{]*\{ width:100%/.test(css) && !css.includes("width:76%"));
+ok("小卡紧凑收紧", css.includes(".home-card.size-s .card-head { margin-bottom:8px; }"));
 ok("大卡不超栏宽", /\.home-card\.size-l[^{]*\{ width:100%/.test(css));
 ok("大小按卡id持久化跨栏保留", app.includes("applyCardStyle(el, id)") && app.includes("cardStyle.cards[id] = entry"));
 ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
@@ -163,4 +164,26 @@ ok("拖拽中重渲染延后", app.includes("if (activeDrag) { pendingRenderHome
     ok(`拖拽${name}复位清理`, clean(s) && s.cards.tasks.parent===s.cols.mid && s.cols.mid.children[0]===s.cards.tasks);
   }
 }
+// 19 URL 多链接列表：旧卡迁移/多条保留/删光不回退/域名提取（纯函数实测）+ UI 入口齐全
+const linkSrc = app.slice(app.indexOf("function linkDomain"), app.indexOf("function renderLinkCard"));
+const { linkDomain, normalizeLinkItems, linkPayload } =
+  new Function(linkSrc + "; return { linkDomain, normalizeLinkItems, linkPayload };")();
+ok("旧单条URL卡迁移为第一条",
+  JSON.stringify(normalizeLinkItems({ url: "https://example.com/a" })) ===
+  JSON.stringify([{ name: "", url: "https://example.com/a" }]));
+ok("多链接命名与顺序保留",
+  JSON.stringify(normalizeLinkItems({ links: [
+    { name: "文档", url: "https://example.com" }, { name: "博客", url: "http://blog.example.org" }] })) ===
+  JSON.stringify([{ name: "文档", url: "https://example.com" }, { name: "博客", url: "http://blog.example.org" }]));
+ok("删光链接不回退旧url", normalizeLinkItems({ links: [], url: "https://example.com" }).length === 0);
+ok("坏链接条目被过滤", normalizeLinkItems({ links: [{ name: "x", url: "javascript:alert(1)" }] }).length === 0);
+ok("域名提取", linkDomain("https://sub.example.com/path?q=1") === "sub.example.com");
+ok("payload保留第一条兼容旧版",
+  linkPayload([{ name: "a", url: "https://example.com" }]).url === "https://example.com");
+for (const marker of ["data-link-add", "data-link-edit", "data-link-del", "data-link-up", "data-link-down", "data-open-link", "添加链接"])
+  ok(`URL列表入口 ${marker}`, app.includes(marker));
+ok("URL行名称域名截断不撑破", css.includes(".link-name") && css.includes("text-overflow:ellipsis"));
+ok("后端多链接校验", core.includes('"links"') && core.includes("链接数量不能超过 50 条"));
+ok("编辑卡片保留其余链接", app.includes("normalizeLinkItems(parsePayload(customCards.find"));
+
 console.log(`\nselftest: ${n} passed`);

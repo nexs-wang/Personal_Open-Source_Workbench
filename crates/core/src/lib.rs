@@ -584,7 +584,24 @@ impl Store {
         let obj = v.as_object().ok_or("卡片数据格式错误")?;
         let get_str = |k:&str| obj.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
         match kind {
-            "link" => { let u=get_str("url"); if !(u.starts_with("https://")||u.starts_with("http://")) || u.len()<10 { return Err("链接必须是 http/https 地址".into()); } }
+            "link" => {
+                // 多链接格式 links=[{name,url}]（可为空，删光后卡内可再添加）；
+                // 无 links 时兼容旧单条格式 {url}。
+                let valid_url = |u:&str| (u.starts_with("https://")||u.starts_with("http://")) && u.len()>=10;
+                if let Some(links) = obj.get("links") {
+                    let arr = links.as_array().ok_or("链接清单格式错误")?;
+                    if arr.len() > 50 { return Err("链接数量不能超过 50 条".into()); }
+                    for it in arr {
+                        let o = it.as_object().ok_or("链接清单格式错误")?;
+                        let name = o.get("name").and_then(|x|x.as_str()).unwrap_or("").trim();
+                        if name.chars().count() > 60 { return Err("链接名称不能超过 60 字".into()); }
+                        let u = o.get("url").and_then(|x|x.as_str()).unwrap_or("").trim();
+                        if !valid_url(u) { return Err("链接必须是 http/https 地址".into()); }
+                    }
+                } else if !valid_url(&get_str("url")) {
+                    return Err("链接必须是 http/https 地址".into());
+                }
+            }
             "folder" => { if get_str("path").is_empty() { return Err("文件夹路径不能为空".into()); } }
             "countdown" => { parse_date(&get_str("date"))?; }
             "clock" => { if get_str("tz").is_empty() { return Err("时区不能为空".into()); } }
@@ -838,6 +855,13 @@ mod tests {
         assert!(s.add_custom_card("nope","x","{}","left").is_err());
         s.update_custom_card(id,"新标题","{\"url\":\"https://example.org\"}").unwrap();
         assert_eq!(s.list_custom_cards().unwrap()[0].title,"新标题");
+        // 多链接格式：多条命名链接、删光为空、坏链接/超长名称拒绝
+        s.update_custom_card(id,"链接集","{\"links\":[{\"name\":\"文档\",\"url\":\"https://example.com\"},{\"name\":\"\",\"url\":\"http://example.org/a\"}],\"url\":\"https://example.com\"}").unwrap();
+        assert!(s.list_custom_cards().unwrap()[0].payload.contains("\"links\""));
+        s.update_custom_card(id,"链接集","{\"links\":[],\"url\":\"\"}").unwrap();
+        assert!(s.add_custom_card("link","坏","{\"links\":[{\"name\":\"x\",\"url\":\"javascript:alert(1)\"}]}","left").is_err());
+        let long_name = "x".repeat(61);
+        assert!(s.add_custom_card("link","坏",&format!("{{\"links\":[{{\"name\":\"{long_name}\",\"url\":\"https://example.com\"}}]}}"),"left").is_err());
         s.set_custom_card_col(id,"right").unwrap();
         assert_eq!(s.list_custom_cards().unwrap()[0].col,"right");
         assert!(s.set_custom_card_col(id,"nope").is_err());

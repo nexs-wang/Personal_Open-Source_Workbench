@@ -240,6 +240,38 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .check-row { flex-direction:row !important; align-items:center; }
 .link-card-btn { width:100%; text-align:left; border:0; background:rgba(219,234,254,.65);
   border-radius:12px; padding:12px; color:#1d4ed8; cursor:pointer; word-break:break-all; }
+/* URL 多链接列表：一行一条，名称为主、域名为辅，hover 显示行内操作 */
+.link-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.link-row { display:flex; align-items:stretch; gap:2px; border-radius:12px;
+  background:rgba(239,246,255,.75); border:1px solid rgba(191,219,254,.55); }
+.link-row:hover, .link-row:focus-within { background:rgba(219,234,254,.9); border-color:rgba(147,197,253,.9); }
+.link-main { flex:1; min-width:0; display:flex; align-items:center; gap:10px; text-align:left;
+  background:none; color:#1c2739; padding:9px 6px 9px 10px; border-radius:12px; cursor:pointer; }
+.link-main:hover { background:none; }
+.link-favicon { width:30px; height:30px; flex:none; border-radius:9px; color:#fff; font-size:13px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+  background:linear-gradient(145deg,#60a5fa,#2563eb); box-shadow:0 4px 10px rgba(37,99,235,.28); }
+.link-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.link-name { font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.link-domain { color:#71809a; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.link-arrow { flex:none; color:#93a3bd; font-size:13px; }
+.link-row:hover .link-arrow { color:#2563eb; }
+.link-actions { flex:none; display:none; align-items:center; padding-right:4px; }
+.link-row:hover .link-actions, .link-row:focus-within .link-actions { display:flex; }
+.link-actions button { background:none; color:#71809a; padding:4px 5px; font-size:12px; border-radius:7px; line-height:1; }
+.link-actions button:hover:not(:disabled) { background:rgba(255,255,255,.9); color:#2563eb; }
+.link-actions button:disabled { opacity:.3; cursor:default; }
+.link-actions .link-del:hover:not(:disabled) { color:#dc2626; }
+.link-add { width:100%; margin-top:8px; padding:9px; border:1.5px dashed rgba(59,130,246,.5);
+  border-radius:12px; background:rgba(255,255,255,.45); color:#2563eb; font-size:13px; cursor:pointer; }
+.link-add:hover { background:rgba(219,234,254,.85); }
+.link-form { display:flex; flex-direction:column; gap:8px; margin-top:8px; padding:12px;
+  border-radius:12px; background:rgba(255,255,255,.8); border:1px solid rgba(147,197,253,.7); }
+.link-form .form-actions { display:flex; gap:8px; justify-content:flex-end; }
+.size-s .link-main { padding:6px 4px 6px 8px; }
+.size-s .link-favicon { width:24px; height:24px; font-size:11px; border-radius:7px; }
+.size-l .link-main { padding:12px 8px 12px 12px; }
+.size-l .link-name { font-size:15px; }
 .note-area { width:100%; border:1px solid rgba(147,197,253,.6); border-radius:12px; padding:10px; resize:vertical; }
 .countdown-num { font-size:44px; font-weight:700; color:#2563eb; }
 .countdown-num span { font-size:16px; }
@@ -272,8 +304,13 @@ body.has-bg .card:not(.weather-card):not(.profile-card) { background:rgba(255,25
 body.has-bg .home-card:not(.weather-card) { background:rgba(255,255,255,var(--card-alpha,.88)); }
 #bg-preview { max-width:100%; border-radius:12px; margin-top:10px; display:none; }
 
-/* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档 */
-.home-card.size-s, .profile-card.size-s { width:76%; align-self:flex-start; padding:12px; font-size:12.5px; }
+/* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档。
+   三档都占满栏宽：小号靠紧凑内边距/字号/间距收紧高度，同列卡片随之跟随上移，
+   不再用 76% 宽度在右侧留空白（单列布局里相邻卡片补不进那块空位）。 */
+.home-card.size-s, .profile-card.size-s { width:100%; padding:12px 14px; font-size:12.5px; margin-bottom:12px; }
+.profile-card.size-s { padding:16px 12px 28px; }
+.home-card.size-s .card-head { margin-bottom:8px; }
+.home-card.size-s .card-head h2 { font-size:14px; }
 .home-card.size-m, .profile-card.size-m { width:100%; }
 .home-card.size-l, .profile-card.size-l { width:100%; padding:24px; min-height:230px; font-size:15.5px; }
 .home-card.size-l .countdown-num { font-size:58px; }

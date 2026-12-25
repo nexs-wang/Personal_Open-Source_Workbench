@@ -559,6 +559,102 @@ async function saveCustom(c, payload) {
   await invoke("update_custom_card", { id: c.id, title: c.title, payload: JSON.stringify(payload) });
   c.payload = JSON.stringify(payload);
 }
+// URL 卡片多链接：payload.links=[{name,url}]，payload.url 保留第一条兼容旧数据/旧版本。
+// 旧单条卡（只有 url）迁移为列表第一条，名称默认显示域名。
+function linkDomain(url) {
+  try { return new URL(url).hostname || String(url || ""); }
+  catch (_) { return String(url || "").replace(/^https?:\/\//i, "").split("/")[0]; }
+}
+function normalizeLinkItems(p) {
+  const raw = p && Array.isArray(p.links) ? p.links : null;
+  const items = (raw || []).map((it) => ({
+    name: String(it?.name || "").trim().slice(0, 60),
+    url: String(it?.url || "").trim(),
+  })).filter((it) => /^https?:\/\/.+/i.test(it.url));
+  if (items.length) return items;
+  if (raw) return []; // 已是多链接格式且为空（删光了），不回退旧 url
+  const legacy = String(p?.url || "").trim();
+  return /^https?:\/\/.+/i.test(legacy) ? [{ name: "", url: legacy }] : [];
+}
+function linkPayload(items) {
+  return { links: items, url: items[0]?.url || "" };
+}
+function renderLinkCard(c, body, p) {
+  const items = normalizeLinkItems(p);
+  let editing = null; // null=不编辑，-1=新增，>=0=编辑该条
+  const draw = () => {
+    const formHtml = editing === null ? "" : (() => {
+      const cur = editing >= 0 ? items[editing] : { name: "", url: "" };
+      const u = splitCardUrl(cur.url);
+      return `<form class="link-form" data-link-form="1">
+        <input name="name" placeholder="名称（可选，默认显示域名）" maxlength="60" value="${esc(cur.name)}">
+        <span class="url-row"><select name="protocol" aria-label="协议">
+          <option value="https" ${u.protocol === "https" ? "selected" : ""}>https://</option>
+          <option value="http" ${u.protocol === "http" ? "selected" : ""}>http://</option></select>
+          <input name="url" required placeholder="example.com" value="${esc(u.address)}"></span>
+        <span class="form-actions"><button type="button" class="ghost" data-link-cancel="1">取消</button>
+        <button>${editing >= 0 ? "保存" : "添加"}</button></span></form>`;
+    })();
+    body.innerHTML = `
+      ${items.length ? `<ul class="link-list">${items.map((it, i) => `
+        <li class="link-row">
+          <button class="link-main" data-open-link="${i}" title="${esc(it.url)}">
+            <span class="link-favicon">${esc((it.name || linkDomain(it.url) || "?").trim().charAt(0).toUpperCase() || "?")}</span>
+            <span class="link-text"><span class="link-name">${esc(it.name || linkDomain(it.url))}</span>
+            <span class="link-domain">${esc(linkDomain(it.url))}</span></span>
+            <span class="link-arrow">↗</span></button>
+          <span class="link-actions">
+            <button data-link-up="${i}" title="上移" aria-label="上移" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button data-link-down="${i}" title="下移" aria-label="下移" ${i === items.length - 1 ? "disabled" : ""}>↓</button>
+            <button data-link-edit="${i}" title="编辑" aria-label="编辑链接">✎</button>
+            <button class="link-del" data-link-del="${i}" title="删除" aria-label="删除链接">×</button>
+          </span></li>`).join("")}</ul>`
+      : '<p class="empty">暂无链接，点下面添加第一条</p>'}
+      ${formHtml}
+      ${editing === null ? '<button class="link-add" data-link-add="1">＋ 添加链接</button>' : ""}`;
+    const persist = async (next, msg) => {
+      await saveCustom(c, linkPayload(next));
+      items.splice(0, items.length, ...next);
+      editing = null; draw(); if (msg) toast(msg);
+    };
+    body.querySelectorAll("[data-open-link]").forEach((b) =>
+      b.addEventListener("click", () =>
+        guard(() => invoke("open_url", { url: items[Number(b.dataset.openLink)].url }))));
+    body.querySelector("[data-link-add]")?.addEventListener("click", () => { editing = -1; draw(); body.querySelector('.link-form input[name="name"]')?.focus(); });
+    body.querySelectorAll("[data-link-edit]").forEach((b) =>
+      b.addEventListener("click", () => { editing = Number(b.dataset.linkEdit); draw(); body.querySelector('.link-form input[name="name"]')?.focus(); }));
+    body.querySelectorAll("[data-link-del]").forEach((b) =>
+      b.addEventListener("click", () => guard(async () => {
+        const next = items.filter((_, i) => i !== Number(b.dataset.linkDel));
+        await persist(next, "链接已删除");
+      })));
+    const move = (i, j) => guard(async () => {
+      const next = [...items];
+      [next[i], next[j]] = [next[j], next[i]];
+      await persist(next);
+    });
+    body.querySelectorAll("[data-link-up]").forEach((b) =>
+      b.addEventListener("click", () => move(Number(b.dataset.linkUp), Number(b.dataset.linkUp) - 1)));
+    body.querySelectorAll("[data-link-down]").forEach((b) =>
+      b.addEventListener("click", () => move(Number(b.dataset.linkDown), Number(b.dataset.linkDown) + 1)));
+    body.querySelector("[data-link-cancel]")?.addEventListener("click", () => { editing = null; draw(); });
+    body.querySelector("[data-link-form]")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const item = {
+        name: String(fd.get("name") || "").trim().slice(0, 60),
+        url: buildCardUrl(fd.get("protocol"), fd.get("url")),
+      };
+      if (!/^https?:\/\/.+/i.test(item.url) || item.url.length < 10) { toast("链接地址不完整"); return; }
+      guard(async () => {
+        const next = [...items];
+        if (editing >= 0) next[editing] = item; else next.push(item);
+        await persist(next, editing >= 0 ? "链接已保存" : "链接已添加");
+      });
+    });
+  };
+  draw();
+}
 function renderCustomCards() {
   document.querySelectorAll("[data-edit-card]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -587,9 +683,7 @@ function renderCustomCards() {
         <button class="tile ${TINTS[i%4]}" data-open-app="${sc.id}"><span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name">${esc(sc.name)}</span></button>`).join("")}</div>`
         : '<p class="empty">所选软件已不存在，在快捷入口重新添加</p>';
     } else if (c.kind === "link") {
-      body.innerHTML = `<button class="link-card-btn" data-open-url="${esc(p.url||"")}">${esc(p.url||"")}</button>`;
-      body.querySelector("[data-open-url]").addEventListener("click", () =>
-        guard(() => invoke("open_url", { url: p.url })));
+      renderLinkCard(c, body, p);
     } else if (c.kind === "folder") {
       body.innerHTML = `<button class="link-card-btn" data-open-folder="1">📁 ${esc(p.path||"")}</button>`;
       body.querySelector("[data-open-folder]").addEventListener("click", () =>
@@ -656,7 +750,9 @@ const CARD_FIELDS = {
   apps: () => shortcutsCache.length ? shortcutsCache.map((sc)=>
     `<label class="check-row"><input type="checkbox" name="shortcut_ids" value="${sc.id}"> ${esc(sc.name)}</label>`).join("")
     : '<p class="sub">还没有软件，先在快捷入口添加软件</p>',
-  link: () => `<label>链接地址 <span class="url-row"><select name="protocol" aria-label="协议"><option value="https" selected>https://</option><option value="http">http://</option></select><input name="url" required placeholder="example.com"></span></label>`,
+  link: () => `<label>链接名称 <input name="link_name" maxlength="60" placeholder="可选，默认显示域名"></label>
+    <label>链接地址 <span class="url-row"><select name="protocol" aria-label="协议"><option value="https" selected>https://</option><option value="http">http://</option></select><input name="url" required placeholder="example.com"></span></label>
+    <p class="sub">创建后可在卡片内继续添加多条链接，一行一条。</p>`,
   folder: () => `<label>文件夹路径 <input name="path" required placeholder="/Users/你/Documents"></label>`,
   note: () => `<label>便签内容 <textarea name="text" required rows="4"></textarea></label>`,
   countdown: () => `<label>目标日期（默认 7 天后） <input name="date" type="date" value="${addDays(today(),7)}"></label>`,
@@ -701,7 +797,11 @@ function openEditCard(c) {
   refreshCardFields();
   const p = parsePayload(c);
   const set = (name, v) => { const el = form.elements[name]; if (el && v != null) el.value = v; };
-  if (c.kind === "link") { const u = splitCardUrl(p.url); set("protocol", u.protocol); set("url", u.address); }
+  if (c.kind === "link") {
+    const first = normalizeLinkItems(p)[0] || { name: "", url: "" };
+    const u = splitCardUrl(first.url);
+    set("link_name", first.name); set("protocol", u.protocol); set("url", u.address);
+  }
   set("path", p.path); set("text", p.text); set("date", p.date);
   set("city", p.city); set("lat", p.lat); set("lon", p.lon);
   if (c.kind === "clock") set("city_tz", `${p.city}|${p.tz}`);
@@ -730,7 +830,15 @@ $("#card-form").addEventListener("submit", (e) => {
   let payload = {};
   try {
     if (kind === "apps") payload = { shortcut_ids: fd.getAll("shortcut_ids").map(Number) };
-    else if (kind === "link") payload = { url: buildCardUrl(fd.get("protocol"), fd.get("url")) };
+    else if (kind === "link") {
+      const first = { name: String(fd.get("link_name") || "").trim().slice(0, 60),
+        url: buildCardUrl(fd.get("protocol"), fd.get("url")) };
+      // 编辑卡片时弹窗只改第一条，其余链接保留不丢
+      const rest = editingCardId
+        ? normalizeLinkItems(parsePayload(customCards.find((x) => x.id === editingCardId) || {})).slice(1)
+        : [];
+      payload = linkPayload([first, ...rest]);
+    }
     else if (kind === "folder") payload = { path: String(fd.get("path")).trim() };
     else if (kind === "note" || kind === "snippet") payload = { text: String(fd.get("text")) };
     else if (kind === "countdown") payload = { date: fd.get("date") || addDays(today(),7) };
