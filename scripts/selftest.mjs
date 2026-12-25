@@ -207,8 +207,8 @@ ok("后端无周报API", !core.includes("weekly_report") && core.includes("range
 ok("今日卡已删改本周任务列表", !app.includes('data-zone="recorded"') && !app.includes('title: "今日"')
   && app.includes('"tasks": { title: "本周任务列表"') && app.includes('data-zone="week-pending"')
   && app.includes('data-zone="week-done"'));
-ok("完成转记录表单与跳过", app.includes("complete-form") && app.includes("完成并记录")
-  && app.includes("只完成不记录") && app.includes("withRecord: false"));
+ok("完成直达无工时表单", !app.includes("complete-form") && !app.includes("完成并记录")
+  && !app.includes("只完成不记录") && app.includes("withRecord: true"));
 ok("已记录区随今日卡移除", !app.includes("today_recorded_collapsed") && !app.includes("今日已记录"));
 ok("区间页UI齐全", html.includes('id="view-range"') && html.includes('data-range-preset="week"')
   && html.includes('id="range-status"') && html.includes('id="range-project"')
@@ -317,5 +317,44 @@ ok("日历收紧", css.includes("min-height:35px") && !css.includes("min-height:
   && css.includes("cal-nums-zero") && app.includes("cal-nums-zero"));
 ok("多城市复核入口齐全", html.includes('id="weather-city-list"') && app.includes("weather-cities")
   && app.includes("removeWeatherCity") && app.includes("主城市"));
+
+// 22 三项：完成去工时 / 快捷入口改名删除 / 天气搜城市添加
+ok("完成无工时说法UI", !app.includes("工时（可不填）") && !app.includes("项目（可选）")
+  && (app.match(/complete_task/g)||[]).length >= 2 && app.includes('toast("已完成")'));
+ok("取消完成照旧", app.includes('invoke("set_task_done", { id, done: false })'));
+ok("导出含已完成兜底与失效剔除", core.includes("NOT EXISTS (SELECT 1 FROM records WHERE records.task_id=tasks.id)")
+  && core.includes("range_export_auto_record_and_uncheck_stale"));
+ok("快捷入口三项改名删除", app.includes("导出工作记录") && !app.includes("写工作记录")
+  && !app.includes("区间记录") && !app.includes('data-act="new-record"')
+  && css.includes(".tile-grid-3 .tile:last-child"));
+ok("写记录页删除导出页保留", !html.includes('id="view-records"') && !html.includes('id="record-form"')
+  && html.includes('id="view-range"') && html.includes("导出工作记录")
+  && !app.includes("loadRecords"));
+ok("天气设置无经纬度输入", !html.includes('name="lat"') && !html.includes('name="lon"')
+  && !html.includes('placeholder="纬度"') && html.includes('id="weather-search"'));
+const geoSrc = app.slice(app.indexOf("const WEATHER_CITIES_MAX"), app.indexOf("let weatherCities"));
+const { parseGeocodingResults } = new Function(geoSrc + "; return { parseGeocodingResults };")();
+const geo = parseGeocodingResults({ results: [
+  { name: "上海", latitude: 31.2222, longitude: 121.4581, admin1: "上海市", country: "中国" },
+  { name: "坏坐标", latitude: 999, longitude: 0 },
+  { name: "", latitude: 1, longitude: 1 },
+]});
+ok("地名搜索解析过滤非法", geo.length === 1 && geo[0].name === "上海"
+  && geo[0].label.includes("上海市") && geo[0].lat === 31.2222);
+ok("地名搜索空响应", parseGeocodingResults(null).length === 0
+  && parseGeocodingResults({}).length === 0 && parseGeocodingResults({results:[]}).length === 0);
+ok("搜索点选即添加与失败提示", app.includes("data-weather-pick") && app.includes("addWeatherCity(weatherCities, results[")
+  && app.includes("没搜到这个城市") && app.includes("城市搜索失败，请检查网络后重试")
+  && !app.includes("手动填经纬度"));
+
+ok("自定义天气卡搜城市点选无经纬度", app.includes('id="card-weather-search"')
+  && app.includes("data-card-weather-pick") && app.includes("searchGeocoding(name)")
+  && !app.includes('name="lat"') && !app.includes('name="lon"')
+  && app.includes("请先搜索并选择城市"));
+ok("自定义天气卡旧卡坐标保留", app.includes("sanitizeWeatherCity({ name: p.city, lat: p.lat, lon: p.lon })")
+  && app.includes("cardWeatherPick = { city: v.name, lat: v.lat, lon: v.lon }")
+  && app.includes("payload = { ...cardWeatherPick }"));
+ok("地名搜索设置与卡片共用", (app.match(/await searchGeocoding\(name\)/g) || []).length === 2
+  && (app.match(/geocoding-api\.open-meteo\.com/g) || []).length === 1);
 
 console.log(`\nselftest: ${n} passed`);

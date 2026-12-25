@@ -562,17 +562,15 @@ async function loadHome() {
   }
 
   // 左：快捷操作（应用内动作）
-  cardBody("quick-actions").innerHTML = `<div class="tile-grid">
+  cardBody("quick-actions").innerHTML = `<div class="tile-grid tile-grid-3">
     <button class="tile" data-act="new-task"><span class="tile-icon">＋</span><span class="tile-name">新建任务</span></button>
-    <button class="tile tint-green" data-act="new-record"><span class="tile-icon">✎</span><span class="tile-name">写工作记录</span></button>
-    <button class="tile tint-orange" data-act="range"><span class="tile-icon">▤</span><span class="tile-name">区间记录</span></button>
+    <button class="tile tint-orange" data-act="range"><span class="tile-icon">▤</span><span class="tile-name">导出工作记录</span></button>
     <button class="tile tint-purple" data-act="settings"><span class="tile-icon">⚙</span><span class="tile-name">设置中心</span></button>
   </div>`;
   cardBody("quick-actions").querySelectorAll("[data-act]").forEach((b) =>
     b.addEventListener("click", () => {
       const act = b.dataset.act;
       if (act === "new-task") { showView("tasks"); setTimeout(() => document.querySelector('#task-form [name="title"]')?.focus(), 50); }
-      else if (act === "new-record") { showView("records"); setTimeout(() => document.querySelector('#record-form [name="content"]')?.focus(), 50); }
       else if (act === "range") showView("range");
       else showView("settings");
     }));
@@ -588,8 +586,7 @@ async function loadHome() {
     <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`;
 
   // 中：「本周任务列表」——当前周周一至周日任务，待完成/已完成分列，各按日期升序。
-  // 完成转记录保留为行内可选入口（完成并记录/只完成不记录），避免功能回退；
-  // 已记录区随今日卡移除，记录在记录页/区间页查看与生成。
+  // 点完成直接完成，不弹任何表单；后端自动生成关联记录供导出工作记录使用。
   const week = splitWeekTasks(h.week_tasks || [], today());
   const taskRow = (t) => `<div class="task-row" data-task-row="${t.id}">
     <button class="task-check ${t.done ? "done" : ""}" data-task-toggle="${t.id}" data-done="${t.done ? 1 : 0}"
@@ -627,41 +624,16 @@ async function loadHome() {
     });
   });
   cardBody("tasks").querySelectorAll("[data-task-toggle]").forEach((b) =>
-    b.addEventListener("click", () => {
+    b.addEventListener("click", () => guard(async () => {
       const id = Number(b.dataset.taskToggle);
-      if (b.dataset.done === "1") { // 取消完成：关联记录保留，再勾选时更新同一条
-        guard(async () => { await invoke("set_task_done", { id, done: false }); loadHome(); });
-        return;
+      if (b.dataset.done === "1") { // 取消完成照旧
+        await invoke("set_task_done", { id, done: false });
+      } else { // 直接完成：无项目/工时输入，自动关联记录保证导出不丢
+        await invoke("complete_task", { id, date: today(), withRecord: true, project: "", hours: null });
+        toast("已完成");
       }
-      // 完成：行内展开项目/工时表单（progressive disclosure，工时可跳过）
-      cardBody("tasks").querySelector(".complete-form")?.remove();
-      const row = b.closest("[data-task-row]");
-      const form = document.createElement("form");
-      form.className = "complete-form";
-      form.innerHTML = `
-        <input name="project" placeholder="项目（可选）" aria-label="项目（可选）">
-        <input name="hours" type="number" step="0.5" min="0" placeholder="工时（可不填）" aria-label="工时（可不填）">
-        <button type="submit">完成并记录</button>
-        <button type="button" class="ghost" data-complete-skip>只完成不记录</button>
-        <button type="button" class="ghost" data-complete-cancel>取消</button>`;
-      row.after(form);
-      form.querySelector('[name="project"]').focus();
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const fd = new FormData(form);
-        const hoursRaw = String(fd.get("hours") || "").trim();
-        guard(async () => {
-          await invoke("complete_task", { id, date: today(), withRecord: true,
-            project: fd.get("project") || "", hours: hoursRaw === "" ? null : Number(hoursRaw) });
-          toast("已完成并记录"); loadHome();
-        });
-      });
-      form.querySelector("[data-complete-skip]").addEventListener("click", () => guard(async () => {
-        await invoke("complete_task", { id, date: today(), withRecord: false, project: "", hours: null });
-        toast("已完成"); loadHome();
-      }));
-      form.querySelector("[data-complete-cancel]").addEventListener("click", () => form.remove());
-    }));
+      loadHome();
+    })));
   cardBody("tasks").querySelectorAll("[data-task-star]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       const t = allTasks.find((x) => x.id === Number(b.dataset.taskStar));
@@ -968,9 +940,11 @@ const CARD_FIELDS = {
   note: () => `<label>便签内容 <textarea name="text" required rows="4"></textarea></label>`,
   countdown: () => `<label>目标日期（默认 7 天后） <input name="date" type="date" value="${addDays(today(),7)}"></label>`,
   clock: () => `<label>城市 <select name="city_tz">${CLOCK_CITIES.map(([c,tz])=>`<option value="${esc(c)}|${tz}" ${tz==="Asia/Shanghai"?"selected":""}>${c}（${tz}）</option>`).join("")}</select></label>`,
-  weather: () => `<label>城市名 <input name="city" required placeholder="北京"></label>
-    <label>纬度 <input name="lat" type="number" step="0.0001" required></label>
-    <label>经度 <input name="lon" type="number" step="0.0001" required></label>`,
+  weather: () => `<label>城市（搜索点选，不用填经纬度）
+      <span class="url-row"><input id="card-weather-search" placeholder="输入城市名，如 北京">
+      <button type="button" class="ghost" id="card-weather-search-btn">搜索</button></span></label>
+    <p class="sub" id="card-weather-picked">尚未选择城市</p>
+    <ul class="list" id="card-weather-results"></ul>`,
   snippet: () => `<label>文本内容 <textarea name="text" required rows="4"></textarea></label>`,
   todo: () => `<label>初始待办（一行一条，可空） <textarea name="items" rows="3"></textarea></label>`,
 };
@@ -984,10 +958,44 @@ function buildCardUrl(protocol, address) {
   const a = String(address || "").trim().replace(/^https?:\/\//i, "");
   return `${p}://${a}`;
 }
+let cardWeatherPick = null; // 自定义天气卡已选城市 {city,lat,lon}，坐标内部存储不展示输入
+function showCardWeatherPick() {
+  const el = $("#card-weather-picked");
+  if (el) el.textContent = cardWeatherPick
+    ? `已选：${cardWeatherPick.city}（可搜索更换）` : "尚未选择城市";
+}
+function bindCardWeatherSearch() {
+  const btn = $("#card-weather-search-btn");
+  if (!btn) return;
+  btn.addEventListener("click", () => guard(async () => {
+    const name = $("#card-weather-search").value.trim();
+    const ul = $("#card-weather-results");
+    if (!name) { toast("先输入城市名再搜索"); return; }
+    ul.innerHTML = '<li class="empty">正在搜索…</li>';
+    const { results, error } = await searchGeocoding(name);
+    if (error) { ul.innerHTML = `<li class="empty">${esc(error)}</li>`; toast(error); return; }
+    if (!results.length) {
+      ul.innerHTML = '<li class="empty">没搜到这个城市，换个名称试试</li>';
+      toast("没搜到这个城市，换个名称试试"); return;
+    }
+    ul.innerHTML = results.map((r, i) => `<li>
+      <span class="grow">${esc(r.label)}</span>
+      <button type="button" class="ghost" data-card-weather-pick="${i}">选择</button></li>`).join("");
+    ul.querySelectorAll("[data-card-weather-pick]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const r = results[Number(b.dataset.cardWeatherPick)];
+        cardWeatherPick = { city: r.name, lat: r.lat, lon: r.lon };
+        $("#card-weather-search").value = r.name;
+        ul.innerHTML = ""; showCardWeatherPick();
+      }));
+  }));
+}
 function refreshCardFields() {
   const kind = $("#card-kind").value;
+  cardWeatherPick = null;
   $("#card-fields").innerHTML = CARD_FIELDS[kind]();
   $("#card-form-error").textContent = "";
+  bindCardWeatherSearch();
 }
 let editingCardId = null;
 $("#create-card-btn").addEventListener("click", () => {
@@ -1015,7 +1023,15 @@ function openEditCard(c) {
     set("link_name", first.name); set("protocol", u.protocol); set("url", u.address);
   }
   set("path", p.path); set("text", p.text); set("date", p.date);
-  set("city", p.city); set("lat", p.lat); set("lon", p.lon);
+  if (c.kind === "weather") {
+    // 旧卡 city/lat/lon 原样保留：未重新搜索选择时不丢坐标
+    const v = sanitizeWeatherCity({ name: p.city, lat: p.lat, lon: p.lon });
+    if (v) {
+      cardWeatherPick = { city: v.name, lat: v.lat, lon: v.lon };
+      const inp = $("#card-weather-search"); if (inp) inp.value = v.name;
+      showCardWeatherPick();
+    }
+  }
   if (c.kind === "clock") set("city_tz", `${p.city}|${p.tz}`);
   if (c.kind === "todo") set("items", (p.items||[]).map((i)=>i.text).join("\n"));
   if (c.kind === "apps") form.querySelectorAll('[name="shortcut_ids"]').forEach((cb)=>
@@ -1057,7 +1073,10 @@ $("#card-form").addEventListener("submit", (e) => {
     else if (kind === "countdown") payload = { date: fd.get("date") || addDays(today(),7) };
     else if (kind === "clock") { const [city,tz] = String(fd.get("city_tz")||"上海|Asia/Shanghai").split("|");
       payload = { city, tz }; new Intl.DateTimeFormat("zh-CN",{timeZone:payload.tz}); }
-    else if (kind === "weather") payload = { city: fd.get("city"), lat: Number(fd.get("lat")), lon: Number(fd.get("lon")) };
+    else if (kind === "weather") {
+      if (!cardWeatherPick) { $("#card-form-error").textContent = "请先搜索并选择城市"; return; }
+      payload = { ...cardWeatherPick };
+    }
     else if (kind === "todo") payload = { items: String(fd.get("items")||"").split("\n").map((t)=>t.trim()).filter(Boolean).map((text)=>({text,done:false})) };
   } catch (_) { $("#card-form-error").textContent = "时区不合法，请填 IANA 时区如 Asia/Tokyo"; return; }
   guard(async () => {
@@ -1261,7 +1280,7 @@ function sanitizeWeatherCities(raw, legacy) {
 }
 function addWeatherCity(list, city) {
   const v = sanitizeWeatherCity(city);
-  if (!v) return { list, error: "城市名和经纬度不合法" };
+  if (!v) return { list, error: "该城市数据不合法，换一个试试" };
   if (list.some((c) => c.name === v.name && c.lat === v.lat && c.lon === v.lon))
     return { list, error: "该城市已在列表中" };
   if (list.length >= WEATHER_CITIES_MAX) return { list, error: `最多 ${WEATHER_CITIES_MAX} 个城市` };
@@ -1269,6 +1288,30 @@ function addWeatherCity(list, city) {
 }
 function removeWeatherCity(list, index) {
   return list.filter((_, i) => i !== index);
+}
+// Open-Meteo 地名搜索响应解析（纯函数）：只保留坐标合法的结果，坐标仅内部存储不展示输入
+function parseGeocodingResults(data) {
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const out = [];
+  for (const r of results) {
+    const v = sanitizeWeatherCity({ name: r?.name, lat: r?.latitude, lon: r?.longitude });
+    if (!v) continue;
+    const label = [v.name, r.admin1, r.country].filter(Boolean).join(" · ");
+    out.push({ ...v, label });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+// 地名搜索（设置多城市与自定义天气卡共用）：只在用户点搜索时请求
+async function searchGeocoding(name) {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=zh&format=json`;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return { results: [], error: "城市搜索失败，请检查网络后重试" };
+    return { results: parseGeocodingResults(await r.json()), error: "" };
+  } catch (_) {
+    return { results: [], error: "城市搜索失败，请检查网络后重试" };
+  }
 }
 let weatherCities = null;
 async function loadWeatherCities() {
@@ -1369,7 +1412,11 @@ async function refreshWeather() {
 function bindTaskCheckboxes(root, reload) {
   root.querySelectorAll("[data-task-done]").forEach((cb) =>
     cb.addEventListener("change", () => guard(async () => {
-      await invoke("set_task_done", { id: Number(cb.dataset.taskDone), done: cb.checked });
+      const id = Number(cb.dataset.taskDone);
+      if (cb.checked) // 直接完成，无工时流程；自动关联记录供导出
+        await invoke("complete_task", { id, date: today(), withRecord: true, project: "", hours: null });
+      else
+        await invoke("set_task_done", { id, done: false });
       reload();
     })));
 }
@@ -1503,48 +1550,7 @@ $("#task-prev").addEventListener("click", () => { if (taskPage > 1) { taskPage--
 $("#task-next").addEventListener("click", () => { taskPage++; guard(loadTasks); });
 loaders.tasks = loadTasks;
 
-// ---------- 工作记录 ----------
-let recordPage = 1;
-async function loadRecords() {
-  const p = await invoke("list_records", {
-    query: $("#record-query").value, page: recordPage, pageSize: 20,
-  });
-  $("#record-list").innerHTML = p.items.map((r) => `<li>
-    <span class="sub">${esc(r.date)}</span><span class="tag">${esc(r.project || "未分类")}</span>
-    <span class="grow">${esc(r.content)}</span>
-    <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span>
-    <button class="danger" data-rec-del="${r.id}">删除</button></li>`).join("")
-    || '<li class="empty">暂无记录</li>';
-  const pages = Math.max(1, Math.ceil(p.total / p.page_size));
-  $("#record-info").textContent = `第 ${p.page} / ${pages} 页，共 ${p.total} 条`;
-  $("#record-list").querySelectorAll("[data-rec-del]").forEach((b) =>
-    b.addEventListener("click", () => guard(async () => {
-      await invoke("delete_record", { id: Number(b.dataset.recDel) }); loadRecords();
-    })));
-}
-$("#record-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  guard(async () => {
-    await invoke("add_record", {
-      date: fd.get("date"), project: fd.get("project") || "",
-      hours: Number(fd.get("hours")) || 0, status: fd.get("status"), content: fd.get("content"),
-    });
-    e.target.querySelector('[name="content"]').value = "";
-    recordPage = 1; loadRecords(); toast("记录已添加");
-  });
-});
-$("#record-query").addEventListener("input", () => { recordPage = 1; guard(loadRecords); });
-$("#record-prev").addEventListener("click", () => { if (recordPage > 1) { recordPage--; guard(loadRecords); } });
-$("#record-next").addEventListener("click", () => { recordPage++; guard(loadRecords); });
-$("#goto-range").addEventListener("click", () => showView("range"));
-loaders.records = () => {
-  const dateInput = document.querySelector('#record-form [name="date"]');
-  if (!dateInput.value) dateInput.value = today();
-  return loadRecords();
-};
-
-// ---------- 区间工作记录（替代周报：自选区间/状态/项目） ----------
+// ---------- 导出工作记录（自选日期区间/状态/项目筛选导出） ----------
 // 快捷区间（纯函数）：today=今天，week=本周一至周日，month=本月首末日
 function rangePreset(preset, todayStr) {
   const d = new Date(todayStr + "T00:00:00");
@@ -1606,7 +1612,7 @@ $("#range-generate").addEventListener("click", () => guard(loadRange));
 $("#range-status").addEventListener("change", () => guard(loadRange));
 $("#range-project").addEventListener("change", () => guard(loadRange));
 $("#range-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(rangeMarkdown); toast("区间记录已复制"); }
+  try { await navigator.clipboard.writeText(rangeMarkdown); toast("工作记录已复制"); }
   catch (_) { toast("复制失败，请手动选中文本"); }
 });
 $("#range-export").addEventListener("click", () => guard(async () => {
@@ -1621,9 +1627,9 @@ function renderWeatherCityList() {
   if (!ul) return;
   ul.innerHTML = (weatherCities || []).map((c, i) => `<li>
     <span class="grow">${esc(c.name)}</span>
-    <span class="sub">${c.lat}, ${c.lon}${i === 0 ? " · 主城市" : ""}</span>
+    ${i === 0 ? '<span class="sub">主城市</span>' : ""}
     <button type="button" class="ghost" data-weather-del="${i}" aria-label="删除${esc(c.name)}">删除</button></li>`).join("")
-    || '<li class="empty">还没有城市，在下面添加</li>';
+    || '<li class="empty">还没有城市，在下面搜索添加</li>';
   ul.querySelectorAll("[data-weather-del]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       weatherCities = removeWeatherCity(weatherCities, Number(b.dataset.weatherDel));
@@ -1643,40 +1649,37 @@ async function loadSettings() {
 }
 $("#weather-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const fd = new FormData(e.target);
   guard(async () => {
-    await loadWeatherCities();
-    const r = addWeatherCity(weatherCities,
-      { name: fd.get("city"), lat: Number(fd.get("lat")), lon: Number(fd.get("lon")) });
-    if (r.error) { toast(r.error); return; }
-    weatherCities = r.list;
-    await saveWeatherCities(); renderWeatherCityList();
-    e.target.reset(); $("#weather-search-results").innerHTML = "";
-    toast("城市已添加，回首页点刷新");
+    const name = e.target.elements.city.value.trim();
+    const ul = $("#weather-search-results");
+    if (!name) { toast("先输入城市名再搜索"); return; }
+    ul.innerHTML = '<li class="empty">正在搜索…</li>';
+    const { results, error } = await searchGeocoding(name);
+    if (error) {
+      ul.innerHTML = `<li class="empty">${esc(error)}</li>`;
+      toast(error);
+      return;
+    }
+    if (!results.length) {
+      ul.innerHTML = '<li class="empty">没搜到这个城市，换个名称试试</li>';
+      toast("没搜到这个城市，换个名称试试");
+      return;
+    }
+    ul.innerHTML = results.map((r, i) => `<li>
+      <span class="grow">${esc(r.label)}</span>
+      <button type="button" class="ghost" data-weather-pick="${i}">添加</button></li>`).join("");
+    ul.querySelectorAll("[data-weather-pick]").forEach((b) =>
+      b.addEventListener("click", () => guard(async () => {
+        await loadWeatherCities();
+        const r = addWeatherCity(weatherCities, results[Number(b.dataset.weatherPick)]);
+        if (r.error) { toast(r.error); return; }
+        weatherCities = r.list;
+        await saveWeatherCities(); renderWeatherCityList();
+        e.target.reset(); ul.innerHTML = "";
+        toast("城市已添加，回首页点刷新");
+      })));
   });
 });
-$("#weather-search")?.addEventListener("click", () => guard(async () => {
-  const name = $("#weather-form").elements.city.value.trim();
-  if (!name) { toast("先填城市名再搜索"); return; }
-  // 只在用户点搜索时请求 Open-Meteo 地名接口，不自动请求
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=zh&format=json`;
-  let data = null;
-  try { const r = await fetch(url); if (r.ok) data = await r.json(); } catch (_) {}
-  const results = Array.isArray(data?.results) ? data.results : [];
-  const ul = $("#weather-search-results");
-  ul.innerHTML = results.map((r, i) => `<li>
-    <span class="grow">${esc(r.name)}${r.admin1 ? " · " + esc(r.admin1) : ""}${r.country ? " · " + esc(r.country) : ""}</span>
-    <span class="sub">${r.latitude}, ${r.longitude}</span>
-    <button type="button" class="ghost" data-weather-pick="${i}">填入</button></li>`).join("")
-    || '<li class="empty">没搜到，可手动填经纬度添加</li>';
-  ul.querySelectorAll("[data-weather-pick]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const r = results[Number(b.dataset.weatherPick)];
-      const f = $("#weather-form");
-      f.elements.city.value = r.name; f.elements.lat.value = r.latitude; f.elements.lon.value = r.longitude;
-      toast("已填入，点添加城市保存");
-    }));
-}));
 loaders.settings = loadSettings;
 $("#global-opacity")?.addEventListener("input", (e) => {
   cardStyle.globalOpacity = opacityOfTransparency(e.target.value);

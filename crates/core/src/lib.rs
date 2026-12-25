@@ -417,9 +417,8 @@ impl Store {
         if n == 0 { Err("任务不存在".into()) } else { Ok(()) }
     }
 
-    /// 勾选完成任务，可选同时生成一条关联工作记录（方案 A 一卡双区）。
-    /// with_record=false（跳过）只标记完成；true 时以 task_id 为幂等键 upsert 记录，
-    /// 取消勾选再勾选只更新同一条记录，不重复生成。工时可为 None（记 0h）。
+    /// 点完成直接完成：前端无项目/工时流程，with_record=true 自动生成关联记录供导出，
+    /// 以 task_id 为幂等键 upsert，取消再勾选只更新同一条。工时可为 None（记 0h）。
     /// 返回生成的记录 id（跳过时 None）。
     pub fn complete_task(&self, id: i64, date: &str, with_record: bool,
                          project: &str, hours: Option<f64>) -> Result<Option<i64>> {
@@ -637,10 +636,11 @@ impl Store {
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
     }
 
-    /// 自选日期区间生成工作记录。状态映射（定版口径）：
-    /// done=区间内 records done；pending=records doing + 截止日在区间内未勾选任务；all=两者都取。
-    /// 项目筛选只作用于记录（任务无项目）：project 非空时未完成任务不纳入；
-    /// project="__none__" 表示未分类（project=''）。总工时只算记录。
+    /// 自选日期区间生成工作记录。状态映射（口径）：
+    /// done=区间内 records done + 完成日在区间内且无关联记录的已完成任务（导出不丢已完成）；
+    /// pending=records doing + 截止日在区间内未勾选任务；all=两者都取。
+    /// 任务取消完成後其关联记录失效，不再计入。项目筛选只作用于记录（任务无项目）：
+    /// project 非空时任务不纳入；project="__none__" 表示未分类（project=''）。总工时只算记录。
     pub fn range_report(&self, start: &str, end: &str, status: &str, project: &str) -> Result<RangeReport> {
         if parse_date(start)? > parse_date(end)? {
             return Err("开始日期不能晚于结束日期".into());
@@ -653,6 +653,13 @@ impl Store {
         };
         let project = project.trim();
         let mut records = self.records_between(start, end)?;
+        // 取消完成的任务，其自动关联记录失效，不计入导出（任务本身按未完成口径出现）
+        if records.iter().any(|r| r.task_id.is_some()) {
+            let pending_ids: std::collections::HashSet<i64> = self
+                .query_tasks("WHERE done=0", &[], 10000, 0)?
+                .iter().map(|t| t.id).collect();
+            records.retain(|r| r.task_id.map_or(true, |tid| !pending_ids.contains(&tid)));
+        }
         records.retain(|r| {
             let status_ok = match status {
                 "done" => r.status == "done",
@@ -669,10 +676,20 @@ impl Store {
             self.query_tasks("WHERE done=0 AND due_date>=? AND due_date<=?",
                              &[&start, &end], 10000, 0)?
         } else { Vec::new() };
+        // 已完成但无关联记录的任务（旧版跳过记录/直接勾选）：按完成日纳入导出，不丢已完成
+        let done_tasks = if status != "pending" && project.is_empty() {
+            self.query_tasks(
+                "WHERE done=1 AND substr(done_at,1,10)>=? AND substr(done_at,1,10)<=? \
+                 AND NOT EXISTS (SELECT 1 FROM records WHERE records.task_id=tasks.id)",
+                &[&start, &end], 10000, 0)?
+        } else { Vec::new() };
 
         let total_hours: f64 = records.iter().map(|r| r.hours).sum();
-        let done_count = records.iter().filter(|r| r.status == "done").count() as i64;
-        let doing_count = records.len() as i64 - done_count;
+        let done_count = records.iter().filter(|r| r.status == "done").count() as i64
+            + done_tasks.len() as i64;
+        let doing_count = records.len() as i64
+            - records.iter().filter(|r| r.status == "done").count() as i64;
+        let record_count = records.len() as i64 + done_tasks.len() as i64;
 
         let mut entries: Vec<RangeEntry> = records.iter().map(|r| RangeEntry {
             date: r.date.clone(), kind: "record".into(), title: r.content.clone(),
@@ -681,6 +698,11 @@ impl Store {
         entries.extend(pending_tasks.iter().map(|t| RangeEntry {
             date: t.due_date.clone().unwrap_or_default(), kind: "task".into(),
             title: t.title.clone(), project: String::new(), hours: None, status: "pending".into(),
+        }));
+        entries.extend(done_tasks.iter().map(|t| RangeEntry {
+            date: t.done_at.clone().unwrap_or_default().chars().take(10).collect(),
+            kind: "task".into(), title: t.title.clone(), project: String::new(),
+            hours: None, status: "done".into(),
         }));
         entries.sort_by(|a, b| a.date.cmp(&b.date).then(a.kind.cmp(&b.kind)));
 
@@ -701,7 +723,7 @@ impl Store {
             if project.is_empty() { String::new() }
             else if project == "__none__" { " · 项目：未分类".to_string() }
             else { format!(" · 项目：{project}") },
-            records.len(), done_count, doing_count, pending_tasks.len(), total_hours));
+            record_count, done_count, doing_count, pending_tasks.len(), total_hours));
         if entries.is_empty() {
             md.push_str("\n该区间暂无符合条件的工作记录。\n");
         } else {
@@ -725,6 +747,8 @@ impl Store {
                 let proj = if e.project.is_empty() { String::new() } else { format!("[{}] ", e.project) };
                 match e.hours {
                     Some(h) => md.push_str(&format!("- {proj}{}（{:.1}h，{mark}）\n", e.title, h)),
+                    None if e.status == "done" =>
+                        md.push_str(&format!("- {proj}{}（任务，{mark}）\n", e.title)),
                     None => md.push_str(&format!("- {proj}{}（任务，截止 {}，{mark}）\n", e.title, e.date)),
                 }
             }
@@ -732,7 +756,7 @@ impl Store {
         Ok(RangeReport {
             start: start.to_string(), end: end.to_string(),
             status: status.to_string(), project: project.to_string(),
-            total_hours, record_count: records.len() as i64,
+            total_hours, record_count,
             done_count, doing_count, pending_task_count: pending_tasks.len() as i64,
             entries, markdown: md,
         })
@@ -999,11 +1023,15 @@ mod tests {
         s.add_task("区间外未完成", "", 1, Some("2026-12-30")).unwrap();
         let done_task = s.add_task("已勾选任务不进未完成", "", 1, Some("2026-12-25")).unwrap();
         s.set_task_done(done_task, true).unwrap();
+        // 无关联记录的已完成任务按完成日纳入导出（固定完成日，避免依赖运行日期）
+        s.lock().execute("UPDATE tasks SET done_at='2026-12-25 10:00:00' WHERE id=?1",
+            rusqlite::params![done_task]).unwrap();
 
-        // 全部：done 记录 + doing 记录 + 区间内未完成任务；边界含起止日
+        // 全部：done 记录 + doing 记录 + 已完成任务 + 区间内未完成任务；边界含起止日
         let all = s.range_report("2026-12-21", "2026-12-27", "all", "").unwrap();
-        assert_eq!(all.record_count, 3);
-        assert_eq!(all.done_count, 2);
+        assert_eq!(all.record_count, 4);
+        assert_eq!(all.done_count, 3);
+        assert!(all.markdown.contains("已勾选任务不进未完成（任务，已完成）"));
         assert_eq!(all.doing_count, 1);
         assert_eq!(all.pending_task_count, 1);
         assert!((all.total_hours - 9.5).abs() < 1e-9);
@@ -1012,9 +1040,9 @@ mod tests {
         assert!(!all.markdown.contains("区间外"));
         assert!(!all.markdown.contains("区间前"));
 
-        // 已完成：只取 records done，不含任务
+        // 已完成：records done + 无关联记录的已完成任务
         let done = s.range_report("2026-12-21", "2026-12-27", "done", "").unwrap();
-        assert_eq!((done.record_count, done.done_count, done.pending_task_count), (2, 2, 0));
+        assert_eq!((done.record_count, done.done_count, done.pending_task_count), (3, 3, 0));
         assert!((done.total_hours - 7.0).abs() < 1e-9);
 
         // 未完成：records doing + 截止日在区间内未勾选任务
@@ -1034,6 +1062,21 @@ mod tests {
         assert!(empty.markdown.contains("暂无符合条件"));
         assert!(s.range_report("2026-12-27", "2026-12-21", "all", "").is_err());
         assert!(s.range_report("2026-12-21", "2026-12-27", "nope", "").is_err());
+    }
+
+    #[test]
+    fn range_export_auto_record_and_uncheck_stale() {
+        // 点完成自动关联记录（0h）进导出；取消完成後关联记录失效，只按未完成出现一次
+        let s = Store::open_memory().unwrap();
+        let t = s.add_task("直接完成导出", "", 1, Some("2026-12-25")).unwrap();
+        s.complete_task(t, "2026-12-25", true, "", None).unwrap();
+        let r = s.range_report("2026-12-21", "2026-12-27", "done", "").unwrap();
+        assert_eq!((r.record_count, r.done_count), (1, 1));
+        assert!(r.markdown.contains("直接完成导出"));
+        s.set_task_done(t, false).unwrap();
+        let r2 = s.range_report("2026-12-21", "2026-12-27", "all", "").unwrap();
+        assert_eq!((r2.record_count, r2.done_count, r2.pending_task_count), (0, 0, 1));
+        assert_eq!(r2.markdown.matches("直接完成导出").count(), 1);
     }
 
     #[test]

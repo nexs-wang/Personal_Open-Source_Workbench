@@ -92,26 +92,9 @@
       </div>
     </section>
 
-    <section class="view" id="view-records" hidden>
-      <div class="page-head"><button class="ghost back-btn" data-back>← 返回首页</button><h1>每日工作记录</h1>
-        <span class="grow"></span><button class="ghost" id="goto-range">▤ 区间记录</button></div>
-      <form class="card form" id="record-form">
-        <input name="date" type="date" required>
-        <input name="project" placeholder="项目/分类">
-        <input name="hours" type="number" step="0.5" min="0" value="1" title="工时">
-        <select name="status"><option value="done">已完成</option><option value="doing">进行中</option></select>
-        <input name="content" placeholder="工作内容" required class="grow">
-        <button type="submit">添加记录</button>
-      </form>
-      <div class="toolbar"><input id="record-query" placeholder="搜索内容或项目…" class="grow"></div>
-      <div class="card"><ul class="list" id="record-list"></ul>
-        <div class="pager"><button id="record-prev">上一页</button><span id="record-info"></span><button id="record-next">下一页</button></div>
-      </div>
-    </section>
-
     <section class="view" id="view-range" hidden>
       <div class="page-head"><button class="ghost back-btn" data-back>← 返回首页</button>
-        <h1>区间工作记录 <span class="sub" id="range-summary"></span></h1></div>
+        <h1>导出工作记录 <span class="sub" id="range-summary"></span></h1></div>
       <div class="card">
         <div class="toolbar" style="margin-top:0">
           <button data-range-preset="today">今天</button>
@@ -136,7 +119,7 @@
           <button id="range-copy">复制 Markdown</button>
           <button id="range-export">导出到下载目录</button>
         </div>
-        <p class="sub">口径：已完成=区间内已完成记录；未完成=进行中记录+截止日在区间内未勾选任务；选了项目时只统计该项目记录（任务无项目，不纳入）。</p>
+        <p class="sub">口径：已完成=区间内已完成记录与已完成任务；未完成=进行中记录+截止日在区间内未勾选任务；选了项目时只统计该项目记录（任务无项目，不纳入）。</p>
       </div>
       <div class="card"><ul class="list" id="range-list"></ul></div>
       <div class="card"><pre id="range-md"></pre></div>
@@ -149,14 +132,11 @@
       <div class="card"><h2>天气城市（可多个）</h2>
       <ul class="list" id="weather-city-list"></ul>
       <form class="form" id="weather-form">
-        <input name="city" placeholder="城市名，如 上海" aria-label="城市名" required>
-        <input name="lat" type="number" step="0.0001" placeholder="纬度" aria-label="纬度">
-        <input name="lon" type="number" step="0.0001" placeholder="经度" aria-label="经度">
-        <button type="button" class="ghost" id="weather-search">搜索城市</button>
-        <button type="submit">添加城市</button>
+        <input name="city" placeholder="搜索城市名，如 上海" aria-label="城市名" required class="grow">
+        <button type="submit" id="weather-search">搜索城市</button>
       </form>
       <ul class="list" id="weather-search-results"></ul>
-      <p class="sub">天气来自 Open-Meteo（免 key）：搜索城市时才请求地名接口，首页天气卡点「刷新」才请求预报，默认不自动刷新，结果本地缓存。第一个城市在天气卡大字显示，其余逐行列出。</p></div>
+      <p class="sub">天气来自 Open-Meteo（免 key）：输入城市名搜索、点结果「添加」即可，不用填经纬度；搜索时才请求地名接口，首页天气卡点「刷新」才请求预报，默认不自动刷新，结果本地缓存。第一个城市在天气卡大字显示，其余逐行列出。</p></div>
       <div class="card"><h2>背景图</h2>
       <p class="sub">选择本地图片设为工作台背景（自动缩放至最长边 2560px、高质量压缩后存本地数据库，重启保留；旧背景图需重新上传才会变清晰）。</p>
       <div class="toolbar"><label class="ghost" style="padding:7px 14px;border-radius:10px;cursor:pointer;background:rgba(219,234,254,.8);color:#2b4a7a">更换图片<input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp" hidden></label>
