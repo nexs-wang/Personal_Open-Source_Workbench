@@ -92,4 +92,75 @@ ok("大卡不超栏宽", /\.home-card\.size-l[^{]*\{ width:100%/.test(css));
 ok("大小按卡id持久化跨栏保留", app.includes("applyCardStyle(el, id)") && app.includes("cardStyle.cards[id] = entry"));
 ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
 
+
+// 18 拖拽卡住修复：DOM 模拟（捕获抛错=旧 bug 条件，window 监听兜底）
+ok("拖拽监听挂window", app.includes('window.addEventListener("pointerup", onUp, true)') && app.includes('window.addEventListener("pointermove", onMove, true)'));
+ok("拖拽Esc/blur/cancel兜底", app.includes('ev.key === "Escape"') && app.includes('window.addEventListener("blur", onBlur)') && app.includes('"pointercancel", onCancel'));
+ok("拖拽中重渲染延后", app.includes("if (activeDrag) { pendingRenderHome = true; return; }"));
+{
+  class FakeEl {
+    constructor(tag="div"){ this.tagName=tag; this.children=[]; this.parent=null; this.style={}; this.dataset={};
+      this._cls=new Set(); this._listeners={}; this.rect={left:0,top:0,right:100,bottom:50,width:100,height:50};
+      const s=this._cls; this.classList={add:(c)=>s.add(c),remove:(c)=>s.delete(c),contains:(c)=>s.has(c)}; }
+    set className(v){ this._cls.clear(); v.split(/\s+/).filter(Boolean).forEach(c=>this._cls.add(c)); }
+    get className(){ return [...this._cls].join(" "); }
+    get isConnected(){ let n=this; while(n.parent) n=n.parent; return !!n.isRoot; }
+    get nextElementSibling(){ if(!this.parent) return null; const i=this.parent.children.indexOf(this); return this.parent.children[i+1]||null; }
+    get parentElement(){ return this.parent; }
+    detach(){ if(this.parent){ const i=this.parent.children.indexOf(this); if(i>=0)this.parent.children.splice(i,1); this.parent=null; } }
+    appendChild(c){ c.detach(); c.parent=this; this.children.push(c); return c; }
+    insertBefore(c,ref){ c.detach(); const i=ref?this.children.indexOf(ref):-1; c.parent=this;
+      if(i<0)this.children.push(c); else this.children.splice(i,0,c); return c; }
+    after(c){ const i=this.parent.children.indexOf(this); c.detach(); c.parent=this.parent; this.parent.children.splice(i+1,0,c); }
+    replaceWith(c){ const p=this.parent,i=p.children.indexOf(this); c.detach(); c.parent=p; p.children[i]=c; this.parent=null; }
+    remove(){ this.detach(); }
+    closest(sel){ const cls=sel.slice(1); let n=this; while(n){ if(n._cls&&n._cls.has(cls)) return n; n=n.parent; } return null; }
+    querySelectorAll(sel){ if(sel.includes(".home-card")) return this.children.filter(c=>c._cls.has("home-card")&&!c._cls.has("dragging")&&!c._cls.has("drag-placeholder")); return []; }
+    getBoundingClientRect(){ return this.rect; }
+    addEventListener(t,f){ (this._listeners[t]??=[]).push(f); }
+    setPointerCapture(){ throw new Error("capture unavailable"); } // 旧 bug 条件
+  }
+  const dragSrc = app.slice(app.indexOf("// Pointer 拖拽"), app.indexOf("let clockTimers"));
+  function scenario(){
+    const body=new FakeEl("body"); body.isRoot=true;
+    const cols={}; const cards={};
+    for(const [name,x] of [["left",0],["mid",200],["right",500]]){
+      const col=new FakeEl(); col.className="col-cards"; col.dataset.col=name;
+      col.rect={left:x,top:0,right:x+180,bottom:600,width:180,height:600}; body.appendChild(col); cols[name]=col;
+    }
+    for(const [id,col,top] of [["a","left",0],["tasks","mid",0],["b","mid",200],["c","right",0]]){
+      const el=new FakeEl("article"); el.className="card home-card"; el.dataset.cardId=id;
+      el.rect={left:cols[col].rect.left,top,right:cols[col].rect.left+180,bottom:top+100,width:180,height:100};
+      cols[col].appendChild(el); cards[id]=el;
+    }
+    const win={_l:{},addEventListener(t,f){(this._l[t]??=[]).push(f);},
+      removeEventListener(t,f){this._l[t]=(this._l[t]||[]).filter(x=>x!==f);},
+      fire(t,ev){[...(this._l[t]||[])].forEach(f=>f(ev));}};
+    const doc={body,createElement:(t)=>new FakeEl(t),
+      querySelectorAll:(sel)=>sel===".col-cards"?Object.values(cols):[]};
+    const homeLayout={left:["a"],mid:["tasks","b"],right:["c"]};
+    let saves=0;
+    const attach=new Function("document","window","homeLayout","saveHomeLayout","customCards","invoke","renderHomeCards","loadHome",
+      dragSrc+"; return attachPointerDrag;")(doc,win,homeLayout,()=>{saves++;},[],async()=>{},()=>{},()=>{});
+    attach(cards.tasks,"tasks");
+    const down={button:0,pointerType:"mouse",pointerId:1,clientX:250,clientY:50,target:{closest:()=>null}};
+    cards.tasks._listeners.pointerdown.forEach(f=>f(down));
+    const move=(x,y)=>win.fire("pointermove",{pointerId:1,clientX:x,clientY:y,preventDefault(){}});
+    return {body,cols,cards,win,move,homeLayout,saves:()=>saves};
+  }
+  const clean=(s)=>!s.cards.tasks._cls.has("dragging") && !s.body._cls.has("card-dragging")
+    && Object.values(s.cols).every(c=>c.children.every(x=>!x._cls.has("drag-placeholder")));
+  { const s=scenario(); s.move(560,50); // 拖到右栏
+    s.win.fire("pointerup",{pointerId:1,clientX:560,clientY:50});
+    ok("拖拽正常跨栏落位+清理", clean(s) && s.cards.tasks.parent===s.cols.right && s.homeLayout.right.includes("tasks") && s.saves()===1); }
+  { const s=scenario(); s.move(2000,50); // 栏外/窗外松手
+    s.win.fire("pointerup",{pointerId:1,clientX:2000,clientY:50});
+    ok("拖到栏外松手不卡住", clean(s) && s.cards.tasks.parent===s.cols.right); }
+  for(const [name,end] of [["pointercancel",(s)=>s.win.fire("pointercancel",{pointerId:1})],
+      ["Esc取消",(s)=>s.win.fire("keydown",{key:"Escape",preventDefault(){}})],
+      ["窗口blur",(s)=>s.win.fire("blur",{})]]){
+    const s=scenario(); s.move(560,300); end(s);
+    ok(`拖拽${name}复位清理`, clean(s) && s.cards.tasks.parent===s.cols.mid && s.cols.mid.children[0]===s.cards.tasks);
+  }
+}
 console.log(`\nselftest: ${n} passed`);
