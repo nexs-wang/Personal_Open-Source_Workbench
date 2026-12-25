@@ -239,6 +239,10 @@ fn update_custom_card(state: State<AppState>, id: i64, title: String, payload: S
     state.store.update_custom_card(id,&title,&payload)
 }
 #[tauri::command]
+fn set_custom_card_col(state: State<AppState>, id: i64, col: String) -> CmdResult<()> {
+    state.store.set_custom_card_col(id,&col)
+}
+#[tauri::command]
 fn delete_custom_card(state: State<AppState>, id: i64) -> CmdResult<()> { state.store.delete_custom_card(id) }
 fn open_external(target: &str) -> CmdResult<()> {
     #[cfg(target_os="macos")]
@@ -314,6 +318,7 @@ pub fn run() {
             add_custom_card,
             update_custom_card,
             delete_custom_card,
+            set_custom_card_col,
             open_url,
             open_folder
         ])
