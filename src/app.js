@@ -975,3 +975,42 @@ window.addEventListener("DOMContentLoaded", () => {
   showView(isFriday ? "weekly" : "home");
   if (isFriday) toast("今天是周五，本周周报已自动生成");
 });
+
+// ---------- 背景图 ----------
+function applyBackground(dataUrl) {
+  if (dataUrl) {
+    document.body.classList.add("has-bg");
+    document.body.style.background =
+      `linear-gradient(rgba(232,242,253,.45),rgba(232,242,253,.45)), url("${dataUrl}") center/cover fixed no-repeat`;
+  } else {
+    document.body.classList.remove("has-bg");
+    document.body.style.background = "";
+  }
+  const prev = $("#bg-preview");
+  if (prev) { prev.src = dataUrl || ""; prev.style.display = dataUrl ? "block" : "none"; }
+}
+async function loadBackground() {
+  try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
+}
+$("#bg-file")?.addEventListener("change", (e) => guard(async () => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (file.size > 20 * 1024 * 1024) { toast("图片太大了，请选 20MB 以内的"); return; }
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+  if (dataUrl.length > 3_500_000) { toast("压缩后仍过大，换一张图试试"); return; }
+  await invoke("set_setting", { key: "bg_image", value: dataUrl });
+  applyBackground(dataUrl);
+  toast("背景图已设置");
+}));
+$("#bg-remove")?.addEventListener("click", () => guard(async () => {
+  await invoke("set_setting", { key: "bg_image", value: "" });
+  applyBackground("");
+  toast("已恢复默认背景");
+}));
+loadBackground();
