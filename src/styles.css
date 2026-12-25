@@ -64,7 +64,8 @@ code { background: rgba(219,234,254,.8); padding: 2px 6px; border-radius: 6px; w
 }
 .home-col { display: flex; flex-direction: column; min-width: 0; }
 .col-cards { display: flex; flex-direction: column; }
-.home-card { margin-bottom: 16px; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.home-card { margin-bottom: 16px; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none; }
+body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
 .home-card input, .home-card textarea { user-select: text; -webkit-user-select: text; }
 .home-card:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .home-card.dragging {
