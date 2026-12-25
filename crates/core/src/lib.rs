@@ -85,6 +85,8 @@ pub struct Task {
     pub priority: i64, // 0 低 1 中 2 高
     pub done: bool,
     pub due_date: Option<String>,
+    pub link_kind: Option<String>, // 可选关联：url | folder | note（备忘便签卡 id 存 link_target）
+    pub link_target: Option<String>,
     pub done_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -124,6 +126,9 @@ pub struct HomeData {
     pub pending_tasks: Vec<Task>,
     pub done_tasks: Vec<Task>,
     pub today_records: Vec<WorkRecord>,
+    pub week_tasks: Vec<Task>, // 本周（周一至周日）按 due_date 的全部任务，含已完成
+    pub week_start: String,
+    pub week_end: String,
     pub feed: Page<FeedItem>,
 }
 
@@ -202,6 +207,8 @@ CREATE TABLE IF NOT EXISTS tasks(
   priority INTEGER NOT NULL DEFAULT 1,
   done INTEGER NOT NULL DEFAULT 0,
   due_date TEXT,
+  link_kind TEXT,
+  link_target TEXT,
   done_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
@@ -279,6 +286,13 @@ impl Store {
             conn.execute("UPDATE tasks SET done_at=updated_at WHERE done=1 AND done_at IS NULL", [])
                 .map_err(db_err)?;
         }
+        let tc = cols(conn, "tasks")?;
+        if !tc.iter().any(|c| c == "link_kind") {
+            conn.execute("ALTER TABLE tasks ADD COLUMN link_kind TEXT", []).map_err(db_err)?;
+        }
+        if !tc.iter().any(|c| c == "link_target") {
+            conn.execute("ALTER TABLE tasks ADD COLUMN link_target TEXT", []).map_err(db_err)?;
+        }
         if !cols(conn, "records")?.iter().any(|c| c == "task_id") {
             conn.execute("ALTER TABLE records ADD COLUMN task_id INTEGER", []).map_err(db_err)?;
         }
@@ -293,7 +307,49 @@ impl Store {
     }
 
     // ----- 任务 -----
+    /// 校验可选关联（parse, don't validate）：空 kind 表示无关联，返回 (None, None)。
+    /// url 须 http/https；folder 须绝对路径或 ~/ 开头；note 须指向存在的备忘便签卡。
+    fn parse_task_link(conn: &Connection, kind: Option<&str>, target: Option<&str>)
+        -> Result<(Option<String>, Option<String>)> {
+        let kind = kind.map(str::trim).filter(|k| !k.is_empty());
+        let Some(kind) = kind else { return Ok((None, None)) };
+        let target = target.map(str::trim).filter(|t| !t.is_empty())
+            .ok_or("关联目标不能为空")?;
+        if target.chars().count() > 1000 {
+            return Err("关联目标过长".into());
+        }
+        match kind {
+            "url" => {
+                if !(target.starts_with("https://") || target.starts_with("http://"))
+                    || target.len() < 10 || target.contains(char::is_whitespace) {
+                    return Err("关联链接须为 http:// 或 https:// 地址".into());
+                }
+            }
+            "folder" => {
+                if !(target.starts_with('/') || target.starts_with("~/")) {
+                    return Err("关联文件夹须为绝对路径（/ 或 ~/ 开头）".into());
+                }
+            }
+            "note" => {
+                let id: i64 = target.parse().map_err(|_| "备忘便签卡 id 无效")?;
+                let n: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM custom_cards WHERE id=?1 AND kind='note'",
+                    params![id], |r| r.get(0)).map_err(db_err)?;
+                if n == 0 {
+                    return Err("备忘便签卡不存在，请重新选择".into());
+                }
+            }
+            _ => return Err("关联类型无效".into()),
+        }
+        Ok((Some(kind.to_string()), Some(target.to_string())))
+    }
+
     pub fn add_task(&self, title: &str, notes: &str, priority: i64, due_date: Option<&str>) -> Result<i64> {
+        self.add_task_with_link(title, notes, priority, due_date, None, None)
+    }
+
+    pub fn add_task_with_link(&self, title: &str, notes: &str, priority: i64, due_date: Option<&str>,
+                              link_kind: Option<&str>, link_target: Option<&str>) -> Result<i64> {
         let title = title.trim();
         if title.is_empty() {
             return Err("任务标题不能为空".into());
@@ -302,24 +358,49 @@ impl Store {
             parse_date(d)?;
         }
         let conn = self.lock();
+        let (lk, lt) = Self::parse_task_link(&conn, link_kind, link_target)?;
         conn.execute(
-            "INSERT INTO tasks(title,notes,priority,due_date) VALUES(?1,?2,?3,?4)",
-            params![title, notes, priority.clamp(0, 2), due_date],
+            "INSERT INTO tasks(title,notes,priority,due_date,link_kind,link_target) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![title, notes, priority.clamp(0, 2), due_date, lk, lt],
         )
         .map_err(db_err)?;
         Ok(conn.last_insert_rowid())
     }
 
     pub fn update_task(&self, id: i64, title: &str, notes: &str, priority: i64, due_date: Option<&str>) -> Result<()> {
+        // 旧签名保留关联不变（星标等局部更新不丢关联）
+        let cur = self.query_tasks("WHERE id=?", &[&id], 1, 0)?;
+        let cur = cur.first().ok_or("任务不存在")?;
+        self.update_task_with_link(id, title, notes, priority, due_date,
+            cur.link_kind.as_deref(), cur.link_target.as_deref())
+    }
+
+    pub fn update_task_with_link(&self, id: i64, title: &str, notes: &str, priority: i64, due_date: Option<&str>,
+                                 link_kind: Option<&str>, link_target: Option<&str>) -> Result<()> {
         if title.trim().is_empty() {
             return Err("任务标题不能为空".into());
         }
         if let Some(d) = due_date {
             parse_date(d)?;
         }
-        let n = self.lock().execute(
-            "UPDATE tasks SET title=?1,notes=?2,priority=?3,due_date=?4,updated_at=datetime('now','localtime') WHERE id=?5",
-            params![title.trim(), notes, priority.clamp(0, 2), due_date, id],
+        let conn = self.lock();
+        // 失效便签关联（卡已删）允许原样保留或移除，只拦新指向不存在的卡：
+        // 若与现有值相同则跳过存在性校验，避免改个标题都被失效关联卡住。
+        let existing: Option<(Option<String>, Option<String>)> = conn.query_row(
+            "SELECT link_kind,link_target FROM tasks WHERE id=?1", params![id],
+            |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        let unchanged = existing.as_ref().map(|(k, t)| {
+            k.as_deref() == link_kind.map(str::trim).filter(|x| !x.is_empty())
+                && t.as_deref() == link_target.map(str::trim).filter(|x| !x.is_empty())
+        }).unwrap_or(false);
+        let (lk, lt) = if unchanged {
+            (link_kind.map(|k| k.trim().to_string()), link_target.map(|t| t.trim().to_string()))
+        } else {
+            Self::parse_task_link(&conn, link_kind, link_target)?
+        };
+        let n = conn.execute(
+            "UPDATE tasks SET title=?1,notes=?2,priority=?3,due_date=?4,link_kind=?5,link_target=?6,updated_at=datetime('now','localtime') WHERE id=?7",
+            params![title.trim(), notes, priority.clamp(0, 2), due_date, lk, lt, id],
         ).map_err(db_err)?;
         if n == 0 { Err("任务不存在".into()) } else { Ok(()) }
     }
@@ -379,7 +460,7 @@ impl Store {
     fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql], limit: i64, offset: i64) -> Result<Vec<Task>> {
         let conn = self.lock();
         let sql = format!(
-            "SELECT id,title,notes,priority,done,due_date,done_at,created_at,updated_at FROM tasks {where_sql} \
+            "SELECT id,title,notes,priority,done,due_date,link_kind,link_target,done_at,created_at,updated_at FROM tasks {where_sql} \
              ORDER BY done ASC, (due_date IS NULL) ASC, due_date ASC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut stmt = conn.prepare(&sql).map_err(db_err)?;
@@ -389,8 +470,9 @@ impl Store {
         let rows = stmt.query_map(all.as_slice(), |r| {
             Ok(Task {
                 id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, priority: r.get(3)?,
-                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?, done_at: r.get(6)?,
-                created_at: r.get(7)?, updated_at: r.get(8)?,
+                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?,
+                link_kind: r.get(6)?, link_target: r.get(7)?, done_at: r.get(8)?,
+                created_at: r.get(9)?, updated_at: r.get(10)?,
             })
         }).map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
@@ -513,6 +595,12 @@ impl Store {
         let pending_tasks = self.query_tasks("WHERE done=0", &[], 5, 0)?;
         let done_tasks = self.query_tasks("WHERE done=1 AND substr(done_at,1,10)=?", &[&today], 5, 0)?;
         let today_records = self.query_records("WHERE date=?", &[&today], 50, 0)?;
+        // 本周任务列表：归属只看 due_date（周一至周日），勾选完成不改变归属周；
+        // 无日期/上周遗留/下周任务不进本周，下周一自动进入新一周。
+        let week_start = monday_of(today)?;
+        let week_end = add_days(&week_start, 6)?;
+        let week_tasks = self.query_tasks(
+            "WHERE due_date>=? AND due_date<=?", &[&week_start, &week_end], 500, 0)?;
         let feed_page = feed_page.max(1);
         let feed_size = feed_size.clamp(1, 50);
         let conn = self.lock();
@@ -533,7 +621,7 @@ impl Store {
         }).map_err(db_err)?;
         let items = rows.collect::<std::result::Result<_, _>>().map_err(db_err)?;
         Ok(HomeData {
-            pending_tasks, done_tasks, today_records,
+            pending_tasks, done_tasks, today_records, week_tasks, week_start, week_end,
             feed: Page { items, total, page: feed_page, page_size: feed_size },
         })
     }
@@ -804,10 +892,10 @@ impl Store {
         parse_date(date)?;
         let conn=self.lock();
         let mut stmt=conn.prepare(
-          "SELECT id,title,notes,priority,done,due_date,done_at,created_at,updated_at FROM tasks
+          "SELECT id,title,notes,priority,done,due_date,link_kind,link_target,done_at,created_at,updated_at FROM tasks
            WHERE substr(created_at,1,10)=?1 OR due_date=?1 OR (done=1 AND substr(done_at,1,10)=?1)
            ORDER BY done ASC, id DESC LIMIT 100").map_err(db_err)?;
-        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,done_at:r.get(6)?,created_at:r.get(7)?,updated_at:r.get(8)?})).map_err(db_err)?;
+        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,link_kind:r.get(6)?,link_target:r.get(7)?,done_at:r.get(8)?,created_at:r.get(9)?,updated_at:r.get(10)?})).map_err(db_err)?;
         rows.collect::<std::result::Result<_,_>>().map_err(db_err)
     }
 
@@ -1146,5 +1234,73 @@ mod tests {
         s.set_setting("city", "上海").unwrap();
         s.set_setting("city", "北京").unwrap();
         assert_eq!(s.get_setting("city").unwrap().as_deref(), Some("北京"));
+    }
+
+    #[test]
+    fn week_tasks_boundaries_sorting_and_belonging() {
+        // 2026-12-21 周一 .. 12-27 周日；12-28 下周一
+        let s = Store::open_memory().unwrap();
+        s.add_task("上周遗留", "", 1, Some("2026-12-20")).unwrap();
+        let mon = s.add_task("周一任务", "", 1, Some("2026-12-21")).unwrap();
+        s.add_task("周日任务", "", 1, Some("2026-12-27")).unwrap();
+        let next = s.add_task("下周任务", "", 1, Some("2026-12-28")).unwrap();
+        s.add_task("无日期任务", "", 1, None).unwrap();
+        s.add_task("周三任务", "", 1, Some("2026-12-23")).unwrap();
+        // 周五视角与周日视角同一周；排序按 due_date 升序
+        for today in ["2026-12-21", "2026-12-25", "2026-12-27"] {
+            let h = s.home(today, 1, 1).unwrap();
+            assert_eq!(h.week_start, "2026-12-21");
+            assert_eq!(h.week_end, "2026-12-27");
+            let titles: Vec<&str> = h.week_tasks.iter().map(|t| t.title.as_str()).collect();
+            assert_eq!(titles, ["周一任务", "周三任务", "周日任务"], "today={today}");
+        }
+        // 勾选完成不改变归属周
+        s.set_task_done(mon, true).unwrap();
+        let h = s.home("2026-12-25", 1, 1).unwrap();
+        assert!(h.week_tasks.iter().any(|t| t.id == mon && t.done));
+        // 日期改到下周即消失；下周一自动出现；改回本周立刻显示
+        s.update_task(mon, "周一任务", "", 1, Some("2026-12-29")).unwrap();
+        assert!(!s.home("2026-12-25", 1, 1).unwrap().week_tasks.iter().any(|t| t.id == mon));
+        let h2 = s.home("2026-12-28", 1, 1).unwrap(); // 下周一
+        assert_eq!(h2.week_start, "2026-12-28");
+        assert!(h2.week_tasks.iter().any(|t| t.id == next));
+        assert!(h2.week_tasks.iter().any(|t| t.id == mon));
+        s.update_task(mon, "周一任务", "", 1, Some("2026-12-26")).unwrap();
+        assert!(s.home("2026-12-25", 1, 1).unwrap().week_tasks.iter().any(|t| t.id == mon));
+    }
+
+    #[test]
+    fn task_link_optional_crud_validation_and_stale_note() {
+        let s = Store::open_memory().unwrap();
+        // 创建非必填：无关联直接保存
+        let plain = s.add_task_with_link("无关联", "", 1, None, None, None).unwrap();
+        assert!(s.list_tasks(None, "无关联", 1, 10).unwrap().items[0].link_kind.is_none());
+        // URL / 文件夹关联
+        let u = s.add_task_with_link("看文档", "", 1, None, Some("url"), Some("https://example.com/a")).unwrap();
+        let f = s.add_task_with_link("开文件夹", "", 1, None, Some("folder"), Some("/Users/me/proj")).unwrap();
+        // 非法关联拒绝
+        assert!(s.add_task_with_link("x", "", 1, None, Some("url"), Some("javascript:alert(1)")).is_err());
+        assert!(s.add_task_with_link("x", "", 1, None, Some("folder"), Some("relative/path")).is_err());
+        assert!(s.add_task_with_link("x", "", 1, None, Some("note"), Some("99999")).is_err());
+        assert!(s.add_task_with_link("x", "", 1, None, Some("bogus"), Some("y")).is_err());
+        // 便签卡关联：事后添加 -> 修改 -> 移除
+        let note = s.add_custom_card("note", "备忘", "{\"text\":\"hi\"}", "left").unwrap();
+        s.update_task_with_link(plain, "无关联", "", 1, None, Some("note"), Some(&note.to_string())).unwrap();
+        let t = &s.list_tasks(None, "无关联", 1, 10).unwrap().items[0];
+        assert_eq!(t.link_kind.as_deref(), Some("note"));
+        assert_eq!(t.link_target.as_deref(), Some(note.to_string().as_str()));
+        // 旧签名 update（星标）不丢关联
+        s.update_task(plain, "无关联", "", 2, None).unwrap();
+        assert_eq!(s.list_tasks(None, "无关联", 1, 10).unwrap().items[0].link_kind.as_deref(), Some("note"));
+        // 删任务不误删便签卡
+        s.delete_task(u).unwrap();
+        assert!(s.list_custom_cards().unwrap().iter().any(|c| c.id == note));
+        // 便签卡删除后关联失效：原样保留可改标题，也可移除；新指向已删卡拒绝
+        s.delete_custom_card(note).unwrap();
+        s.update_task_with_link(plain, "改标题", "", 1, None, Some("note"), Some(&note.to_string())).unwrap();
+        assert!(s.add_task_with_link("y", "", 1, None, Some("note"), Some(&note.to_string())).is_err());
+        s.update_task_with_link(plain, "改标题", "", 1, None, None, None).unwrap();
+        assert!(s.list_tasks(None, "改标题", 1, 10).unwrap().items[0].link_kind.is_none());
+        let _ = f;
     }
 }

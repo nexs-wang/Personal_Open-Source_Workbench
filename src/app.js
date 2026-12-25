@@ -51,7 +51,7 @@ document.querySelectorAll("[data-back]").forEach((b) =>
 
 // ---------- 首页三栏卡片（参考图排版） ----------
 // 左：固定个人信息卡 + 快捷操作/存储空间（同栏可拖）
-// 中：今日（一卡双区：上待办/下已记录）/日历/最近使用（同栏可拖）
+// 中：本周任务列表（待完成/已完成分列）/日历/最近使用（同栏可拖）
 // 右：日期天气/快捷入口（同栏可拖）
 // 拖拽：Pointer Events 手写，整卡非交互区域按下、移动超阈值才算拖拽；顺序存 settings.home_layout_v2。
 const HOME_COLS = {
@@ -62,7 +62,7 @@ const HOME_COLS = {
 const CARD_DEFS = {
   "quick-actions": { title: "快捷操作", icon: "⚡", goto: null },
   "storage": { title: "存储空间", icon: "◔", goto: "settings" },
-  "tasks": { title: "今日", icon: "☑", goto: "range" }, // 更多› 进区间记录页
+  "tasks": { title: "本周任务列表", icon: "☑", goto: "tasks" }, // 更多› 进任务页（改日期/关联）
   "calendar": { title: "日历", icon: "📅", goto: null },
   "recent": { title: "最近使用", icon: "◷", goto: null },
   "weather": { title: "", icon: "", goto: null },
@@ -70,14 +70,26 @@ const CARD_DEFS = {
 };
 let homeLayout = null;
 let customCards = [];
-// 卡片外观：全局默认透明度 + 每卡透明度，存 settings.card_style_v1（大小功能已删除，旧 size 忽略）
-// 透明度写 --card-alpha（底色 alpha）并联动 --card-blur：越透明模糊越弱，背景透出越明显；文字保持不透明
+// 卡片外观：全局默认 + 每卡，存 settings.card_style_v1（大小功能已删除，旧 size 忽略）。
+// 存储值 opacity=底色不透明度 alpha*100（10..100，兼容旧数据）；但滑杆展示「透明度」
+// =100-opacity，越大越透明——旧版滑杆标透明度却越拉越不透明且预览被弹窗遮罩盖住，
+// 用户感知为「没作用」。现滑杆方向与直觉一致 + 弹窗/设置内实时预览样卡。
+// 透明度写 --card-alpha 并联动 --card-blur：越透明模糊越弱，背景透出越明显；文字保持不透明
 let cardStyle = { globalOpacity: 85, cards: {} };
 function clampOpacity(v, fallback) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(100, Math.max(10, Math.round(n))) : fallback;
 }
 function blurForOpacity(opacity) { return Math.round(clampOpacity(opacity, 85) / 100 * 14); }
+// 滑杆透明度(0..90，越大越透明) <-> 存储不透明度(10..100)
+function transparencyOf(opacity) { return 100 - clampOpacity(opacity, 85); }
+function opacityOfTransparency(t) { return clampOpacity(100 - Number(t), 85); }
+// 预览样卡：把 alpha 写到预览元素，拉滑杆立刻肉眼可见（不依赖被遮罩盖住的真实卡片）
+function paintOpacityPreview(el, opacity) {
+  if (!el) return;
+  el.style.setProperty("--preview-alpha", clampOpacity(opacity, 85) / 100);
+  el.style.setProperty("--preview-blur", blurForOpacity(opacity) + "px");
+}
 function sanitizeCardStyle(raw) {
   const out = { globalOpacity: 85, cards: {} };
   if (!raw || typeof raw !== "object") return out;
@@ -97,7 +109,8 @@ async function loadCardStyle() {
   return cardStyle;
 }
 async function saveCardStyle() {
-  try { await invoke("set_setting", { key: "card_style_v1", value: JSON.stringify(cardStyle) }); } catch (_) {}
+  try { await invoke("set_setting", { key: "card_style_v1", value: JSON.stringify(cardStyle) }); return true; }
+  catch (_) { return false; }
 }
 function applyGlobalOpacity() {
   document.documentElement.style.setProperty("--card-alpha", cardStyle.globalOpacity / 100);
@@ -124,7 +137,7 @@ async function loadCustomCards() {
   return customCards;
 }
 // 布局合并（纯函数）：保留已保存位置；未知 id（如旧版 today 记录卡）过滤掉，
-// tasks 卡位置保留并改名「今日」；缺失的内置/自定义卡按默认栏补齐。旧数据不丢。
+// tasks 卡位置保留并改名「本周任务列表」；缺失的内置/自定义卡按默认栏补齐。旧数据不丢。
 function mergeHomeLayout(saved, homeCols, customs) {
   const builtin = Object.values(homeCols).flat();
   const allIds = new Set([...builtin, ...customs.map((c) => "custom-" + c.id)]);
@@ -375,6 +388,147 @@ function duePill(due) {
   return `<span class="due-pill">${Number(m)}月${Number(d)}日</span>`;
 }
 
+// ---------- 本周任务列表（纯函数，可注入日期测试） ----------
+// 归属只看任务日期 due_date：当前周周一至周日；待完成/已完成分列，各按日期升序。
+// 日期改下周即消失，下周一该周成为本周自动出现；勾选不改变归属周；
+// 上周遗留未完成不滚入；无日期任务不进本周列表（任务页仍可见）。
+function weekRangeOf(todayStr) {
+  const d = new Date(todayStr + "T00:00:00");
+  const monday = addDays(todayStr, -((d.getDay() + 6) % 7));
+  return { start: monday, end: addDays(monday, 6) };
+}
+function splitWeekTasks(tasks, todayStr) {
+  const { start, end } = weekRangeOf(todayStr);
+  const inWeek = (tasks || []).filter((t) => t.due_date && t.due_date >= start && t.due_date <= end);
+  const byDate = (a, b) => a.due_date.localeCompare(b.due_date) || a.id - b.id;
+  return {
+    start, end,
+    pending: inWeek.filter((t) => !t.done).sort(byDate),
+    done: inWeek.filter((t) => t.done).sort(byDate),
+  };
+}
+
+// ---------- 任务可选关联（URL / 本地文件夹 / 备忘便签卡） ----------
+// 创建非必填；已有任务可事后添加/修改/移除。便签卡删除后关联失效：
+// 显示「已失效」可移除，删任务不误删便签卡（后端只存 link_kind/link_target）。
+const TASK_LINK_KINDS = { url: "🔗 链接", folder: "📁 文件夹", note: "📝 便签" };
+function noteCardById(id) {
+  return customCards.find((c) => c.id === Number(id) && c.kind === "note") || null;
+}
+function taskLinkState(t) {
+  if (!t || !t.link_kind || !t.link_target) return null;
+  if (t.link_kind === "note") {
+    const card = noteCardById(t.link_target);
+    return card
+      ? { kind: "note", target: t.link_target, label: `📝 ${card.title}`, stale: false }
+      : { kind: "note", target: t.link_target, label: "📝 便签已失效", stale: true };
+  }
+  if (t.link_kind === "url") return { kind: "url", target: t.link_target, label: `🔗 ${t.link_target}`, stale: false };
+  if (t.link_kind === "folder") return { kind: "folder", target: t.link_target, label: `📁 ${t.link_target}`, stale: false };
+  return null;
+}
+function validateTaskLink(kind, target) {
+  if (!kind) return { kind: null, target: null, error: "" };
+  const v = String(target || "").trim();
+  if (!v) return { error: "关联目标不能为空" };
+  if (kind === "url" && !/^https?:\/\/\S{3,}$/.test(v))
+    return { error: "关联链接须为 http:// 或 https:// 地址" };
+  if (kind === "folder" && !(v.startsWith("/") || v.startsWith("~/")))
+    return { error: "关联文件夹须为绝对路径（/ 或 ~/ 开头）" };
+  if (kind === "note" && !noteCardById(v))
+    return { error: "备忘便签卡不存在，请重新选择" };
+  if (!TASK_LINK_KINDS[kind]) return { error: "关联类型无效" };
+  return { kind, target: v, error: "" };
+}
+async function openTaskLink(t) {
+  const st = taskLinkState(t);
+  if (!st) return;
+  if (st.stale) { toast("关联的便签卡已删除，可点 ✎ 移除或改选"); return; }
+  if (st.kind === "url") await invoke("open_url", { url: st.target });
+  else if (st.kind === "folder") await invoke("open_folder", { path: st.target });
+  else {
+    showView("home");
+    setTimeout(() => {
+      const el = document.querySelector(`[data-card-id="custom-${st.target}"]`);
+      if (!el) { toast("便签卡不在首页布局中"); return; }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("card-highlight");
+      setTimeout(() => el.classList.remove("card-highlight"), 1800);
+    }, 80);
+  }
+}
+function taskLinkChip(t) {
+  const st = taskLinkState(t);
+  if (!st) return "";
+  return `<button type="button" class="task-link-chip ${st.stale ? "stale" : ""}" data-task-link-open="${t.id}"
+    title="${st.stale ? "关联已失效，点 ✎ 处理" : "打开关联：" + esc(st.target)}">${esc(st.label)}</button>`;
+}
+// 任务编辑表单（任务页与本周卡共用）：标题/备注/优先级/日期 + 可选关联增删改
+function taskEditFormHtml(t) {
+  const notes = customCards.filter((c) => c.kind === "note");
+  const kind = t.link_kind || "";
+  return `<form class="task-edit-form" data-task-edit-form="${t.id}">
+    <input name="title" value="${esc(t.title)}" required aria-label="任务标题">
+    <input name="notes" value="${esc(t.notes || "")}" placeholder="备注（可选）" aria-label="备注">
+    <select name="priority" aria-label="优先级">
+      ${[0, 1, 2].map((v) => `<option value="${v}" ${t.priority === v ? "selected" : ""}>${PRI[v]}优先级</option>`).join("")}
+    </select>
+    <input name="due_date" type="date" value="${esc(t.due_date || "")}" aria-label="任务日期">
+    <select name="link_kind" aria-label="关联类型（可选）">
+      <option value="" ${!kind ? "selected" : ""}>无关联</option>
+      <option value="url" ${kind === "url" ? "selected" : ""}>🔗 链接 URL</option>
+      <option value="folder" ${kind === "folder" ? "selected" : ""}>📁 本地文件夹</option>
+      <option value="note" ${kind === "note" ? "selected" : ""}>📝 备忘便签卡</option>
+    </select>
+    <input name="link_target_text" value="${kind === "url" || kind === "folder" ? esc(t.link_target || "") : ""}"
+      placeholder="https://… 或 /Users/…/文件夹" aria-label="关联链接或文件夹路径">
+    <select name="link_target_note" aria-label="选择备忘便签卡">
+      <option value="">选择便签卡…</option>
+      ${notes.map((c) => `<option value="${c.id}" ${kind === "note" && String(t.link_target) === String(c.id) ? "selected" : ""}>📝 ${esc(c.title)}</option>`).join("")}
+    </select>
+    ${kind === "note" && !noteCardById(t.link_target)
+      ? '<span class="sub task-link-stale-note">原关联便签已失效：改选一张或选「无关联」移除</span>' : ""}
+    ${!notes.length ? '<span class="sub">还没有备忘便签卡，先在首页创建一张再关联</span>' : ""}
+    <span class="form-actions"><button type="submit">保存</button>
+    <button type="button" class="ghost" data-task-edit-cancel>取消</button></span>
+  </form>`;
+}
+function bindTaskEditForm(form, t, reload) {
+  const kindSel = form.elements.link_kind;
+  const syncLinkFields = () => {
+    form.elements.link_target_text.hidden = !(kindSel.value === "url" || kindSel.value === "folder");
+    form.elements.link_target_note.hidden = kindSel.value !== "note";
+  };
+  kindSel.addEventListener("change", syncLinkFields); syncLinkFields();
+  form.querySelector("[data-task-edit-cancel]").addEventListener("click", () => form.remove());
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const linkKind = fd.get("link_kind") || "";
+    const rawTarget = linkKind === "note" ? fd.get("link_target_note") : fd.get("link_target_text");
+    const v = validateTaskLink(linkKind, rawTarget);
+    if (v.error) { toast(v.error); return; }
+    guard(async () => {
+      await invoke("update_task", { id: t.id, title: fd.get("title"), notes: fd.get("notes") || "",
+        priority: Number(fd.get("priority")), dueDate: fd.get("due_date") || null,
+        linkKind: v.kind, linkTarget: v.target });
+      toast("任务已保存"); reload();
+    });
+  });
+}
+function toggleTaskEdit(rowEl, t, reload) {
+  const host = rowEl.parentElement;
+  const existing = host.querySelector(`[data-task-edit-form="${t.id}"]`);
+  host.querySelectorAll(".task-edit-form").forEach((f) => f.remove());
+  if (existing) return;
+  const wrap = document.createElement("div");
+  wrap.innerHTML = taskEditFormHtml(t);
+  const form = wrap.firstElementChild;
+  rowEl.after(form);
+  bindTaskEditForm(form, t, reload);
+  form.elements.title.focus();
+}
+
 let shortcutsCache = [];
 async function openApp(id) {
   await invoke("open_shortcut", { id: Number(id) });
@@ -433,73 +587,45 @@ async function loadHome() {
     <div class="storage-bar"><div class="storage-fill" style="width:${pct.toFixed(2)}%"></div></div>
     <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`;
 
-  // 中：「今日」一卡双区——上区待办（勾选/星标/截止胶囊/快速新建），
-  // 下区今日已记录（默认展开可折叠，折叠状态存 settings）。勾选完成行内展开
-  // 项目/工时表单：完成并记录（工时可不填记 0h）或只完成不记录（跳过）。
-  let recordedCollapsed = false;
-  try { recordedCollapsed = (await invoke("get_setting", { key: "today_recorded_collapsed" })) === "1"; } catch (_) {}
+  // 中：「本周任务列表」——当前周周一至周日任务，待完成/已完成分列，各按日期升序。
+  // 完成转记录保留为行内可选入口（完成并记录/只完成不记录），避免功能回退；
+  // 已记录区随今日卡移除，记录在记录页/区间页查看与生成。
+  const week = splitWeekTasks(h.week_tasks || [], today());
   const taskRow = (t) => `<div class="task-row" data-task-row="${t.id}">
     <button class="task-check ${t.done ? "done" : ""}" data-task-toggle="${t.id}" data-done="${t.done ? 1 : 0}"
       aria-label="${t.done ? "取消完成" : "完成"}：${esc(t.title)}">${t.done ? "✓" : ""}</button>
-    <span class="task-title ${t.done ? "done-text" : ""}">${esc(t.title)}</span>
+    <span class="task-main"><span class="task-title ${t.done ? "done-text" : ""}">${esc(t.title)}</span>${taskLinkChip(t)}</span>
     ${duePill(t.due_date)}
     <button class="star-btn ${t.priority === 2 ? "on" : ""}" data-task-star="${t.id}"
       title="星标（高优先级）" aria-label="切换星标：${esc(t.title)}">${t.priority === 2 ? "★" : "☆"}</button>
+    <button class="task-edit-btn" data-task-edit="${t.id}" title="编辑任务/日期/关联" aria-label="编辑：${esc(t.title)}">✎</button>
   </div>`;
-  const allTasks = [...h.pending_tasks, ...h.done_tasks];
+  const allTasks = [...week.pending, ...week.done];
   cardBody("tasks").innerHTML = `
-    <div class="today-zone" data-zone="todo">
-      <div class="zone-head"><span>待办</span><span class="sub">${h.pending_tasks.length} 条</span></div>
-      ${allTasks.map(taskRow).join("") || '<p class="empty">暂无任务，在下面快速新建</p>'}
-      <form class="quick-add" id="quick-task-form">
-        <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
-        <input name="due_date" type="date" aria-label="截止日期（可选）">
-        <button type="submit">添加</button>
-      </form>
+    <div class="week-range sub">${week.start.slice(5).replace("-", "/")}（周一）– ${week.end.slice(5).replace("-", "/")}（周日）</div>
+    <div class="today-zone" data-zone="week-pending">
+      <div class="zone-head"><span>待完成</span><span class="sub">${week.pending.length} 条</span></div>
+      ${week.pending.map(taskRow).join("") || '<p class="empty">本周暂无待完成任务</p>'}
     </div>
-    <div class="today-zone" data-zone="recorded">
-      <button class="zone-head zone-toggle" id="recorded-toggle" aria-expanded="${!recordedCollapsed}">
-        <span>今日已记录</span><span class="sub">${h.today_records.length} 条 · ${h.today_records.reduce((a, r) => a + r.hours, 0).toFixed(1)}h</span>
-        <span class="zone-arrow">${recordedCollapsed ? "▸" : "▾"}</span>
-      </button>
-      <div id="recorded-body" ${recordedCollapsed ? "hidden" : ""}>
-        <ul class="list">${h.today_records.map((r) =>
-          `<li><span class="tag">${esc(r.project || "未分类")}</span><span class="grow">${esc(r.content)}</span>
-           <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span></li>`).join("")
-          || '<li class="empty">今天还没有记录，完成任务或在下面记一条</li>'}</ul>
-        <form class="quick-add" id="quick-record-form">
-          <input name="content" placeholder="快速记一条，回车添加" required aria-label="记录内容">
-          <input name="project" placeholder="项目" aria-label="项目（可选）" style="flex:none;width:76px">
-          <input name="hours" type="number" step="0.5" min="0" placeholder="工时" aria-label="工时（可选）" style="flex:none;width:64px">
-          <button type="submit">记录</button>
-        </form>
-      </div>
-    </div>`;
+    <div class="today-zone" data-zone="week-done">
+      <div class="zone-head"><span>已完成</span><span class="sub">${week.done.length} 条</span></div>
+      ${week.done.map(taskRow).join("") || '<p class="empty">本周还没有已完成任务</p>'}
+    </div>
+    <form class="quick-add" id="quick-task-form">
+      <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
+      <input name="due_date" type="date" value="${today()}" aria-label="任务日期（默认今天）">
+      <button type="submit">添加</button>
+    </form>
+    <p class="sub week-note">按任务日期归属本周；改到下周即不在此显示，下周一自动出现。无日期任务不在本周列表，在任务页查看。</p>`;
   $("#quick-task-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     guard(async () => {
       await invoke("add_task", { title: fd.get("title"), notes: "",
-        priority: 1, dueDate: fd.get("due_date") || null });
+        priority: 1, dueDate: fd.get("due_date") || today(), linkKind: null, linkTarget: null });
       toast("任务已添加"); loadHome();
     });
   });
-  $("#quick-record-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    guard(async () => {
-      await invoke("add_record", { date: today(), project: fd.get("project") || "",
-        hours: Number(fd.get("hours")) || 0, status: "done", content: fd.get("content") });
-      toast("记录已添加"); loadHome();
-    });
-  });
-  $("#recorded-toggle").addEventListener("click", () => guard(async () => {
-    recordedCollapsed = !recordedCollapsed;
-    $("#recorded-body").hidden = recordedCollapsed;
-    $("#recorded-toggle").setAttribute("aria-expanded", String(!recordedCollapsed));
-    $("#recorded-toggle .zone-arrow").textContent = recordedCollapsed ? "▸" : "▾";
-    await invoke("set_setting", { key: "today_recorded_collapsed", value: recordedCollapsed ? "1" : "0" });
-  }));
   cardBody("tasks").querySelectorAll("[data-task-toggle]").forEach((b) =>
     b.addEventListener("click", () => {
       const id = Number(b.dataset.taskToggle);
@@ -541,9 +667,20 @@ async function loadHome() {
       const t = allTasks.find((x) => x.id === Number(b.dataset.taskStar));
       if (!t) return;
       await invoke("update_task", { id: t.id, title: t.title, notes: t.notes || "",
-        priority: t.priority === 2 ? 1 : 2, dueDate: t.due_date || null });
+        priority: t.priority === 2 ? 1 : 2, dueDate: t.due_date || null,
+        linkKind: t.link_kind || null, linkTarget: t.link_target || null });
       loadHome();
     })));
+  cardBody("tasks").querySelectorAll("[data-task-link-open]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      const t = allTasks.find((x) => x.id === Number(b.dataset.taskLinkOpen));
+      if (t) await openTaskLink(t);
+    })));
+  cardBody("tasks").querySelectorAll("[data-task-edit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const t = allTasks.find((x) => x.id === Number(b.dataset.taskEdit));
+      if (t) toggleTaskEdit(b.closest("[data-task-row]"), t, loadHome);
+    }));
 
   // 中：最近使用（最近打开的软件，真实 last_opened_at）
   const recent = shortcutsCache.filter((s) => s.last_opened_at)
@@ -855,8 +992,9 @@ function refreshCardFields() {
 let editingCardId = null;
 $("#create-card-btn").addEventListener("click", () => {
   editingCardId = null; $("#card-form").reset(); $("#card-kind").disabled = false;
-  $("#card-opacity").value = cardStyle.globalOpacity;
-  $("#card-opacity-value").textContent = cardStyle.globalOpacity + "%";
+  $("#card-opacity").value = transparencyOf(cardStyle.globalOpacity);
+  $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
+  paintOpacityPreview($("#card-opacity-preview"), cardStyle.globalOpacity);
   document.querySelector("#card-dialog h2").textContent = "创建卡片";
   $("#card-submit").textContent = "创建";
   refreshCardFields(); $("#card-dialog").showModal();
@@ -883,13 +1021,15 @@ function openEditCard(c) {
   if (c.kind === "apps") form.querySelectorAll('[name="shortcut_ids"]').forEach((cb)=>
     cb.checked = (p.shortcut_ids||[]).includes(Number(cb.value)));
   const st = cardStyle.cards["custom-" + c.id] || {};
-  $("#card-opacity").value = st.opacity ?? cardStyle.globalOpacity;
+  $("#card-opacity").value = transparencyOf(st.opacity ?? cardStyle.globalOpacity);
   $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
+  paintOpacityPreview($("#card-opacity-preview"), st.opacity ?? cardStyle.globalOpacity);
   $("#card-dialog").showModal();
 }
 $("#card-kind").addEventListener("change", refreshCardFields);
 $("#card-opacity")?.addEventListener("input", (e) => {
   $("#card-opacity-value").textContent = e.target.value + "%";
+  paintOpacityPreview($("#card-opacity-preview"), opacityOfTransparency(e.target.value));
 });
 $("#card-cancel").addEventListener("click", () => $("#card-dialog").close());
 $("#card-form").addEventListener("submit", (e) => {
@@ -930,7 +1070,7 @@ $("#card-form").addEventListener("submit", (e) => {
         styleCardId = await invoke("add_custom_card", { kind, title, payload: JSON.stringify(payload), col });
       }
       cardStyle.cards["custom-" + styleCardId] = {
-        opacity: clampOpacity(fd.get("opacity"), cardStyle.globalOpacity),
+        opacity: opacityOfTransparency(fd.get("opacity")),
       };
       await saveCardStyle();
     } catch (err) { $("#card-form-error").textContent = String(err); return; }
@@ -946,6 +1086,9 @@ let appearanceCardId = null;
 function syncAppearanceLabels() {
   $("#appearance-opacity-value").textContent = $("#appearance-opacity").value + "%";
   $("#appearance-opacity").disabled = $("#appearance-follow").checked;
+  const op = $("#appearance-follow").checked
+    ? cardStyle.globalOpacity : opacityOfTransparency($("#appearance-opacity").value);
+  paintOpacityPreview($("#appearance-preview"), op);
 }
 function previewAppearance() {
   const el = cardElById(appearanceCardId);
@@ -953,7 +1096,7 @@ function previewAppearance() {
   if ($("#appearance-follow").checked) {
     el.style.removeProperty("--card-alpha"); el.style.removeProperty("--card-blur");
   } else {
-    const op = Number($("#appearance-opacity").value);
+    const op = opacityOfTransparency($("#appearance-opacity").value);
     el.style.setProperty("--card-alpha", op / 100);
     el.style.setProperty("--card-blur", blurForOpacity(op) + "px");
   }
@@ -962,7 +1105,7 @@ function openAppearance(id) {
   appearanceCardId = id;
   const st = cardStyle.cards[id] || {};
   $("#appearance-follow").checked = st.opacity == null;
-  $("#appearance-opacity").value = st.opacity ?? cardStyle.globalOpacity;
+  $("#appearance-opacity").value = transparencyOf(st.opacity ?? cardStyle.globalOpacity);
   syncAppearanceLabels();
   $("#appearance-dialog").showModal();
 }
@@ -977,13 +1120,13 @@ $("#appearance-form")?.addEventListener("submit", (e) => {
   const id = appearanceCardId;
   const entry = {};
   if (!$("#appearance-follow").checked)
-    entry.opacity = clampOpacity($("#appearance-opacity").value, cardStyle.globalOpacity);
+    entry.opacity = opacityOfTransparency($("#appearance-opacity").value);
   cardStyle.cards[id] = entry;
   guard(async () => {
-    await saveCardStyle();
+    const saved = await saveCardStyle();
     applyCardStyle(cardElById(id), id);
     $("#appearance-dialog").close();
-    toast("卡片外观已保存");
+    toast(saved ? "卡片外观已保存" : "外观已应用，但保存失败（重启后恢复）");
   });
 });
 document.querySelector('[data-appearance="profile"]')?.addEventListener("click", (e) => {
@@ -1014,7 +1157,7 @@ async function renderCalendarCard() {
     cells += `<button class="cal-cell ${date === today() ? "cal-today" : ""}" data-cal-date="${date}"
       title="${date}：创建 ${st?.created||0} · 完成 ${st?.completed||0} · 未完成 ${st?.pending||0}">
       <span class="cal-day">${d}</span>
-      ${st ? `<span class="cal-nums"><i class="n-created">${st.created}</i><i class="n-done">${st.completed}</i><i class="n-pending">${st.pending}</i></span>` : ""}
+      <span class="cal-nums ${st ? "" : "cal-nums-zero"}"><i class="n-created">${st?.created||0}</i><i class="n-done">${st?.completed||0}</i><i class="n-pending">${st?.pending||0}</i></span>
     </button>`;
   }
   body.innerHTML = `
@@ -1290,18 +1433,31 @@ loaders.profile = loadProfile;
 // ---------- 任务 ----------
 let taskPage = 1;
 async function loadTasks() {
+  await loadCustomCards(); // 关联便签下拉/失效判断需要最新卡片列表
+  syncTaskFormLinkFields();
   const f = $("#task-filter").value;
   const p = await invoke("list_tasks", {
     done: f === "" ? null : f === "1",
     query: $("#task-query").value, page: taskPage, pageSize: 20,
   });
-  $("#task-list").innerHTML = p.items.map((t) => `<li>
+  $("#task-list").innerHTML = p.items.map((t) => `<li data-task-row="${t.id}">
     <input type="checkbox" data-task-done="${t.id}" ${t.done ? "checked" : ""}>
     <span class="grow ${t.done ? "done-text" : ""}">${esc(t.title)}
-      ${t.notes ? `<span class="sub">— ${esc(t.notes)}</span>` : ""}</span>
-    ${priTag(t.priority)}${t.due_date ? `<span class="sub">截止 ${esc(t.due_date)}</span>` : ""}
+      ${t.notes ? `<span class="sub">— ${esc(t.notes)}</span>` : ""} ${taskLinkChip(t)}</span>
+    ${priTag(t.priority)}${t.due_date ? `<span class="sub">日期 ${esc(t.due_date)}</span>` : '<span class="sub">无日期</span>'}
+    <button class="ghost" data-task-edit="${t.id}" title="编辑任务/日期/关联">✎ 编辑</button>
     <button class="danger" data-task-del="${t.id}">删除</button></li>`).join("")
     || '<li class="empty">暂无任务</li>';
+  $("#task-list").querySelectorAll("[data-task-link-open]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      const t = p.items.find((x) => x.id === Number(b.dataset.taskLinkOpen));
+      if (t) await openTaskLink(t);
+    })));
+  $("#task-list").querySelectorAll("[data-task-edit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const t = p.items.find((x) => x.id === Number(b.dataset.taskEdit));
+      if (t) toggleTaskEdit(b.closest("[data-task-row]"), t, loadTasks);
+    }));
   const pages = Math.max(1, Math.ceil(p.total / p.page_size));
   $("#task-info").textContent = `第 ${p.page} / ${pages} 页，共 ${p.total} 条`;
   bindTaskCheckboxes($("#task-list"), loadTasks);
@@ -1310,15 +1466,35 @@ async function loadTasks() {
       await invoke("delete_task", { id: Number(b.dataset.taskDel) }); loadTasks();
     })));
 }
+function syncTaskFormLinkFields() {
+  const form = $("#task-form");
+  if (!form) return;
+  const kind = form.elements.link_kind.value;
+  form.elements.link_target_text.hidden = !(kind === "url" || kind === "folder");
+  const noteSel = form.elements.link_target_note;
+  noteSel.hidden = kind !== "note";
+  const notes = customCards.filter((c) => c.kind === "note");
+  const cur = noteSel.value;
+  noteSel.innerHTML = '<option value="">选择便签卡…</option>' +
+    notes.map((c) => `<option value="${c.id}">📝 ${esc(c.title)}</option>`).join("");
+  noteSel.value = [...noteSel.options].some((o) => o.value === cur) ? cur : "";
+}
+$("#task-form").elements.link_kind.addEventListener("change", syncTaskFormLinkFields);
 $("#task-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
+  const linkKind = fd.get("link_kind") || ""; // 关联可选：不选直接保存
+  const v = validateTaskLink(linkKind,
+    linkKind === "note" ? fd.get("link_target_note") : fd.get("link_target_text"));
+  if (v.error) { toast(v.error); return; }
   guard(async () => {
     await invoke("add_task", {
       title: fd.get("title"), notes: fd.get("notes") || "",
       priority: Number(fd.get("priority")), dueDate: fd.get("due_date") || null,
+      linkKind: v.kind, linkTarget: v.target,
     });
-    e.target.reset(); taskPage = 1; loadTasks(); toast("任务已添加");
+    e.target.reset(); syncTaskFormLinkFields();
+    taskPage = 1; loadTasks(); toast("任务已添加");
   });
 });
 $("#task-filter").addEventListener("change", () => { taskPage = 1; guard(loadTasks); });
@@ -1460,8 +1636,9 @@ async function loadSettings() {
     await loadWeatherCities();
     renderWeatherCityList();
     await loadCardStyle();
-    $("#global-opacity").value = cardStyle.globalOpacity;
-    $("#global-opacity-value").textContent = cardStyle.globalOpacity + "%";
+    $("#global-opacity").value = transparencyOf(cardStyle.globalOpacity);
+    $("#global-opacity-value").textContent = $("#global-opacity").value + "%";
+    paintOpacityPreview($("#global-opacity-preview"), cardStyle.globalOpacity);
   } catch (_) {}
 }
 $("#weather-form").addEventListener("submit", (e) => {
@@ -1502,12 +1679,14 @@ $("#weather-search")?.addEventListener("click", () => guard(async () => {
 }));
 loaders.settings = loadSettings;
 $("#global-opacity")?.addEventListener("input", (e) => {
-  cardStyle.globalOpacity = clampOpacity(e.target.value, 85);
-  $("#global-opacity-value").textContent = cardStyle.globalOpacity + "%";
+  cardStyle.globalOpacity = opacityOfTransparency(e.target.value);
+  $("#global-opacity-value").textContent = e.target.value + "%";
   applyGlobalOpacity(); // 实时预览，松手保存
+  paintOpacityPreview($("#global-opacity-preview"), cardStyle.globalOpacity);
 });
 $("#global-opacity")?.addEventListener("change", () => guard(async () => {
-  await saveCardStyle(); toast("全局透明度已保存");
+  const saved = await saveCardStyle();
+  toast(saved ? "全局透明度已保存" : "透明度已应用，但保存失败（重启后恢复）");
 }));
 
 // ---------- 启动 ----------

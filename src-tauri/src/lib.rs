@@ -23,13 +23,17 @@ fn list_tasks(state: State<AppState>, done: Option<bool>, query: String, page: i
 }
 
 #[tauri::command]
-fn add_task(state: State<AppState>, title: String, notes: String, priority: i64, due_date: Option<String>) -> CmdResult<i64> {
-    state.store.add_task(&title, &notes, priority, due_date.as_deref())
+fn add_task(state: State<AppState>, title: String, notes: String, priority: i64, due_date: Option<String>,
+            link_kind: Option<String>, link_target: Option<String>) -> CmdResult<i64> {
+    state.store.add_task_with_link(&title, &notes, priority, due_date.as_deref(),
+        link_kind.as_deref(), link_target.as_deref())
 }
 
 #[tauri::command]
-fn update_task(state: State<AppState>, id: i64, title: String, notes: String, priority: i64, due_date: Option<String>) -> CmdResult<()> {
-    state.store.update_task(id, &title, &notes, priority, due_date.as_deref())
+fn update_task(state: State<AppState>, id: i64, title: String, notes: String, priority: i64, due_date: Option<String>,
+               link_kind: Option<String>, link_target: Option<String>) -> CmdResult<()> {
+    state.store.update_task_with_link(id, &title, &notes, priority, due_date.as_deref(),
+        link_kind.as_deref(), link_target.as_deref())
 }
 
 #[tauri::command]

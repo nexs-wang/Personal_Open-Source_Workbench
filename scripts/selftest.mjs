@@ -101,7 +101,7 @@ ok("外观持久化", app.includes('"card_style_v1"') && app.includes("saveCardS
 ok("大小选择已移除", !html.includes("card-size") && !html.includes("appearance-size") && !html.includes("卡片大小"));
 ok("size类应用已移除", !app.includes("size-s") && !app.includes("size-m") && !app.includes("size-l"));
 ok("size样式已移除", !css.includes(".size-s") && !css.includes(".size-m") && !css.includes(".size-l"));
-ok("透明度滑杆下限10", (html.match(/min="10"/g) || []).length >= 3);
+ok("透明度滑杆0..90越大越透明", (html.match(/min="0" max="90"/g) || []).length >= 3 && html.includes("越大越透明"));
 ok("透明度联动模糊", blurForOpacity(100) === 14 && blurForOpacity(10) === 1
   && css.includes("blur(var(--card-blur,14px))") && app.includes("--card-blur"));
 ok("卡内表面随透明度", css.includes("calc(var(--card-alpha,.85)*.8)"));
@@ -204,11 +204,12 @@ ok("编辑卡片保留其余链接", app.includes("normalizeLinkItems(parsePaylo
 ok("无周报入口/页面", !app.includes("weekly") && !html.includes("weekly") && !html.includes("本周周报"));
 ok("无周五自动跳转", !app.includes("isFriday") && app.includes('showView("home")'));
 ok("后端无周报API", !core.includes("weekly_report") && core.includes("range_report"));
-ok("今日卡单卡双区标记", app.includes('data-zone="todo"') && app.includes('data-zone="recorded"')
-  && app.includes('"tasks": { title: "今日"') && !app.includes('"today":'));
+ok("今日卡已删改本周任务列表", !app.includes('data-zone="recorded"') && !app.includes('title: "今日"')
+  && app.includes('"tasks": { title: "本周任务列表"') && app.includes('data-zone="week-pending"')
+  && app.includes('data-zone="week-done"'));
 ok("完成转记录表单与跳过", app.includes("complete-form") && app.includes("完成并记录")
   && app.includes("只完成不记录") && app.includes("withRecord: false"));
-ok("已记录默认展开可折叠持久化", app.includes("today_recorded_collapsed") && app.includes("aria-expanded"));
+ok("已记录区随今日卡移除", !app.includes("today_recorded_collapsed") && !app.includes("今日已记录"));
 ok("区间页UI齐全", html.includes('id="view-range"') && html.includes('data-range-preset="week"')
   && html.includes('id="range-status"') && html.includes('id="range-project"')
   && html.includes('id="range-copy"') && html.includes('id="range-export"'));
@@ -222,7 +223,7 @@ const migrated = mergeHomeLayout(
   { left: ["storage", "quick-actions"], mid: ["calendar", "tasks", "today", "recent", "custom-7"], right: ["quick-entry", "weather"] },
   cols, [{ id: 7, col: "mid" }]);
 ok("旧布局today卡移除", !Object.values(migrated).flat().includes("today"));
-ok("旧布局tasks位置保留", migrated.mid.indexOf("tasks") === 1 && migrated.mid.includes("custom-7"));
+ok("旧布局tasks位置保留改名本周", migrated.mid.indexOf("tasks") === 1 && migrated.mid.includes("custom-7") && app.includes("本周任务列表"));
 ok("布局迁移补齐缺失卡", JSON.stringify(mergeHomeLayout({}, cols, []).mid) === JSON.stringify(cols.mid));
 // 快捷区间纯函数（含跨月/周日边界）
 const rangeSrc = app.slice(app.indexOf("function rangePreset"), app.indexOf("let rangeMarkdown"));
@@ -254,5 +255,67 @@ ok("删光不回退旧城市", sanitizeWeatherCities([]).length === 0);
 ok("多城市设置入口", html.includes('id="weather-city-list"') && html.includes('id="weather-search"')
   && app.includes("weather_cities_v1") && app.includes("geocoding-api.open-meteo.com"));
 ok("天气卡多城市展示", app.includes("weather-cities") && app.includes("weather_cache_v2"));
+
+
+// 21 六项：透明度方向/预览、本周边界、任务关联、日历收紧
+const opSrc = app.slice(app.indexOf("function clampOpacity"), app.indexOf("function sanitizeCardStyle"));
+const { transparencyOf, opacityOfTransparency } =
+  new Function(opSrc + "; return { transparencyOf, opacityOfTransparency };")();
+ok("透明度滑杆方向:0=不透明", opacityOfTransparency(0) === 100 && transparencyOf(100) === 0);
+ok("透明度滑杆方向:90=最透明", opacityOfTransparency(90) === 10 && transparencyOf(10) === 90);
+ok("透明度默认15对应旧85", opacityOfTransparency(15) === 85 && transparencyOf(85) === 15);
+ok("透明度预览样卡三处", ["global-opacity-preview","appearance-preview","card-opacity-preview"]
+  .every((id) => html.includes(id) && app.includes(id)));
+ok("预览alpha变量链", css.includes("rgba(255,255,255,var(--preview-alpha") && app.includes("paintOpacityPreview"));
+ok("内层表面随透明度(输入框)", css.includes("input, select") && css.includes("calc(var(--card-alpha,.85)*.95)"));
+ok("外观弹窗遮罩不糊预览", css.includes("#appearance-dialog::backdrop { background:rgba(30,58,138,.14); }"));
+ok("保存失败有提示", app.includes("保存失败（重启后恢复）"));
+const weekSrc = app.slice(app.indexOf("function weekRangeOf"), app.indexOf("// ---------- 任务可选关联"));
+const { weekRangeOf, splitWeekTasks } =
+  new Function("addDays", weekSrc + "; return { weekRangeOf, splitWeekTasks };")(addDays2);
+ok("周范围周一视角", JSON.stringify(weekRangeOf("2026-12-21")) === JSON.stringify({start:"2026-12-21",end:"2026-12-27"}));
+ok("周范围周日视角", JSON.stringify(weekRangeOf("2026-12-27")) === JSON.stringify({start:"2026-12-21",end:"2026-12-27"}));
+ok("周范围跨年", JSON.stringify(weekRangeOf("2027-01-01")) === JSON.stringify({start:"2026-12-28",end:"2027-01-03"}));
+const wt = [
+  {id:1,title:"上周遗留",due_date:"2026-12-20",done:false},
+  {id:2,title:"周一",due_date:"2026-12-21",done:false},
+  {id:3,title:"周日已完成",due_date:"2026-12-27",done:true},
+  {id:4,title:"下周",due_date:"2026-12-28",done:false},
+  {id:5,title:"无日期",due_date:null,done:false},
+  {id:6,title:"周三",due_date:"2026-12-23",done:false},
+  {id:7,title:"周二已完成",due_date:"2026-12-22",done:true},
+];
+const wk = splitWeekTasks(wt, "2026-12-25");
+ok("本周待完成分列排序", JSON.stringify(wk.pending.map(t=>t.title)) === JSON.stringify(["周一","周三"]));
+ok("本周已完成分列排序", JSON.stringify(wk.done.map(t=>t.title)) === JSON.stringify(["周二已完成","周日已完成"]));
+ok("下周任务本周不显示", !splitWeekTasks(wt,"2026-12-25").pending.some(t=>t.id===4));
+ok("下周一自动出现", splitWeekTasks(wt,"2026-12-28").pending.some(t=>t.id===4));
+ok("上周遗留不滚入", !wk.pending.some(t=>t.id===1));
+ok("无日期不进本周", !wk.pending.some(t=>t.id===5) && app.includes("无日期任务不在本周列表"));
+ok("勾选不改变归属周", splitWeekTasks([{id:2,title:"周一",due_date:"2026-12-21",done:true}],"2026-12-25").done.length===1);
+ok("后端本周取数", core.includes("week_tasks") && core.includes("monday_of(today)"));
+ok("快速新建默认今天", app.includes('name="due_date" type="date" value="${today()}"'));
+const linkFnSrc = app.slice(app.indexOf("const TASK_LINK_KINDS"), app.indexOf("async function openTaskLink"));
+const linkFns = new Function("customCards", linkFnSrc + "; return { taskLinkState, validateTaskLink };")(
+  [{id:9,kind:"note",title:"会议备忘"}]);
+ok("关联可选无关联保存", linkFns.validateTaskLink("", "").kind === null);
+ok("关联URL校验", linkFns.validateTaskLink("url","https://example.com").error === ""
+  && linkFns.validateTaskLink("url","javascript:alert(1)").error !== "");
+ok("关联文件夹校验", linkFns.validateTaskLink("folder","/Users/me/proj").error === ""
+  && linkFns.validateTaskLink("folder","relative/path").error !== "");
+ok("关联便签存在校验", linkFns.validateTaskLink("note","9").error === ""
+  && linkFns.validateTaskLink("note","404").error !== "");
+ok("失效便签关联状态", linkFns.taskLinkState({link_kind:"note",link_target:"404"}).stale === true
+  && linkFns.taskLinkState({link_kind:"note",link_target:"9"}).label.includes("会议备忘"));
+ok("关联打开三路", app.includes('invoke("open_url"') && app.includes('invoke("open_folder"')
+  && app.includes("card-highlight") && app.includes("scrollIntoView"));
+ok("关联编辑入口本周+任务页", (app.match(/data-task-edit/g)||[]).length >= 3 && app.includes("taskEditFormHtml"));
+ok("创建任务关联可选入口", html.includes('name="link_kind"') && html.includes("无关联（可选）"));
+ok("后端关联列与校验", core.includes("link_kind") && core.includes("parse_task_link")
+  && core.includes("备忘便签卡不存在"));
+ok("日历收紧", css.includes("min-height:35px") && !css.includes("min-height:44px")
+  && css.includes("cal-nums-zero") && app.includes("cal-nums-zero"));
+ok("多城市复核入口齐全", html.includes('id="weather-city-list"') && app.includes("weather-cities")
+  && app.includes("removeWeatherCity") && app.includes("主城市"));
 
 console.log(`\nselftest: ${n} passed`);
