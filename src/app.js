@@ -71,6 +71,50 @@ const CARD_DEFS = {
 };
 let homeLayout = null;
 let customCards = [];
+// 卡片外观：全局默认透明度 + 每卡透明度/大小，存 settings.card_style_v1
+// 透明度只写 --card-alpha（底色 alpha），文字保持不透明
+let cardStyle = { globalOpacity: 85, cards: {} };
+function clampOpacity(v, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(100, Math.max(40, Math.round(n))) : fallback;
+}
+function sanitizeCardStyle(raw) {
+  const out = { globalOpacity: 85, cards: {} };
+  if (!raw || typeof raw !== "object") return out;
+  out.globalOpacity = clampOpacity(raw.globalOpacity, 85);
+  for (const [id, st] of Object.entries(raw.cards || {})) {
+    if (!st || typeof st !== "object") continue;
+    const entry = {};
+    if (st.opacity != null) entry.opacity = clampOpacity(st.opacity, out.globalOpacity);
+    if (["s", "m", "l"].includes(st.size)) entry.size = st.size;
+    if (Object.keys(entry).length) out.cards[id] = entry;
+  }
+  return out;
+}
+async function loadCardStyle() {
+  try { cardStyle = sanitizeCardStyle(JSON.parse(await invoke("get_setting", { key: "card_style_v1" }) || "{}")); }
+  catch (_) { cardStyle = sanitizeCardStyle(cardStyle); }
+  applyGlobalOpacity();
+  return cardStyle;
+}
+async function saveCardStyle() {
+  try { await invoke("set_setting", { key: "card_style_v1", value: JSON.stringify(cardStyle) }); } catch (_) {}
+}
+function applyGlobalOpacity() {
+  document.documentElement.style.setProperty("--card-alpha", cardStyle.globalOpacity / 100);
+}
+function applyCardStyle(el, id) {
+  if (!el) return;
+  const st = cardStyle.cards[id] || {};
+  el.classList.remove("size-s", "size-m", "size-l");
+  el.classList.add("size-" + (st.size || "m"));
+  if (st.opacity != null) el.style.setProperty("--card-alpha", st.opacity / 100);
+  else el.style.removeProperty("--card-alpha");
+}
+function cardElById(id) {
+  return id === "profile" ? $("#card-profile")
+    : document.querySelector(`[data-card-id="${id}"]`);
+}
 const CUSTOM_ICONS = {apps:"▦",link:"🔗",folder:"📁",note:"📝",countdown:"⏳",clock:"🕐",weather:"🌤️",snippet:"✂️",todo:"☑"};
 async function loadCustomCards() {
   try { customCards = await invoke("list_custom_cards"); } catch (_) { customCards = []; }
@@ -78,6 +122,7 @@ async function loadCustomCards() {
 }
 async function loadHomeLayout() {
   await loadCustomCards();
+  await loadCardStyle();
   let saved = {};
   try { saved = JSON.parse(await invoke("get_setting", { key: "home_layout_v2" }) || "{}"); } catch (_) {}
   const builtin = Object.values(HOME_COLS).flat();
@@ -114,6 +159,7 @@ async function loadProfileCard() {
   $("#home-profile-name").textContent = p.name || "未设置姓名";
   $("#home-profile-title").textContent = p.title || "点击卡片完善个人信息";
   $("#home-profile-email").textContent = p.email || "";
+  applyCardStyle($("#card-profile"), "profile");
   return p;
 }
 function homeCardEl(id) {
@@ -124,10 +170,11 @@ function homeCardEl(id) {
   el.dataset.cardId = id;
   el.tabIndex = 0;
   if (id === "weather") {
-    el.innerHTML = `<div class="weather-inner card-body"></div>`;
+    el.innerHTML = `<button class="card-appearance weather-appearance" data-appearance="weather" title="卡片外观（透明度/大小）" aria-label="调整日期天气卡外观">🎨</button><div class="weather-inner card-body"></div>`;
   } else {
     el.innerHTML = `<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${def.title}</h2>
       ${def.goto || id === "recent" ? `<button class="more-link" data-more="${id}">更多 ›</button>` : ""}
+      <button class="card-appearance" data-appearance="${id}" title="卡片外观（透明度/大小）" aria-label="调整${esc(def.title)}卡外观">🎨</button>
       ${custom ? `<button class="card-edit" data-edit-card="${custom.id}" title="编辑卡片" aria-label="编辑${esc(custom.title)}">✎</button><button class="card-del" data-del-card="${custom.id}" title="删除卡片" aria-label="删除${esc(custom.title)}卡片">×</button>` : ""}
       <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+↑/↓）"
         aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
@@ -158,6 +205,10 @@ function homeCardEl(id) {
     [homeLayout[col][i], homeLayout[col][j]] = [homeLayout[col][j], homeLayout[col][i]];
     await saveHomeLayout(); renderHomeCards(); loadHome();
     document.querySelector(`[data-card-id="${id}"] .drag-handle`)?.focus();
+  });
+  applyCardStyle(el, id);
+  el.querySelector("[data-appearance]")?.addEventListener("click", (e) => {
+    e.stopPropagation(); openAppearance(id);
   });
   attachPointerDrag(el, id);
   return el;
@@ -473,6 +524,7 @@ function renderCustomCards() {
       const delId = "custom-" + b.dataset.delCard;
       await invoke("delete_custom_card", { id: Number(b.dataset.delCard) });
       customCards = customCards.filter((c) => "custom-" + c.id !== delId);
+      delete cardStyle.cards[delId]; await saveCardStyle();
       for (const col of Object.keys(homeLayout || {}))
         homeLayout[col] = homeLayout[col].filter((x) => x !== delId);
       await saveHomeLayout();
@@ -587,6 +639,8 @@ function refreshCardFields() {
 let editingCardId = null;
 $("#create-card-btn").addEventListener("click", () => {
   editingCardId = null; $("#card-form").reset(); $("#card-kind").disabled = false;
+  $("#card-opacity").value = cardStyle.globalOpacity; $("#card-size").value = "m";
+  $("#card-opacity-value").textContent = cardStyle.globalOpacity + "%";
   document.querySelector("#card-dialog h2").textContent = "创建卡片";
   $("#card-submit").textContent = "创建";
   refreshCardFields(); $("#card-dialog").showModal();
@@ -608,9 +662,16 @@ function openEditCard(c) {
   if (c.kind === "todo") set("items", (p.items||[]).map((i)=>i.text).join("\n"));
   if (c.kind === "apps") form.querySelectorAll('[name="shortcut_ids"]').forEach((cb)=>
     cb.checked = (p.shortcut_ids||[]).includes(Number(cb.value)));
+  const st = cardStyle.cards["custom-" + c.id] || {};
+  $("#card-opacity").value = st.opacity ?? cardStyle.globalOpacity;
+  $("#card-size").value = st.size || "m";
+  $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
   $("#card-dialog").showModal();
 }
 $("#card-kind").addEventListener("change", refreshCardFields);
+$("#card-opacity")?.addEventListener("input", (e) => {
+  $("#card-opacity-value").textContent = e.target.value + "%";
+});
 $("#card-cancel").addEventListener("click", () => $("#card-dialog").close());
 $("#card-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -634,18 +695,72 @@ $("#card-form").addEventListener("submit", (e) => {
   } catch (_) { $("#card-form-error").textContent = "时区不合法，请填 IANA 时区如 Asia/Tokyo"; return; }
   guard(async () => {
     try {
+      let styleCardId = editingCardId;
       if (editingCardId) {
         await invoke("update_custom_card", { id: editingCardId, title, payload: JSON.stringify(payload) });
         await invoke("set_custom_card_col", { id: editingCardId, col });
       } else {
-        await invoke("add_custom_card", { kind, title, payload: JSON.stringify(payload), col });
+        styleCardId = await invoke("add_custom_card", { kind, title, payload: JSON.stringify(payload), col });
       }
+      cardStyle.cards["custom-" + styleCardId] = {
+        opacity: clampOpacity(fd.get("opacity"), cardStyle.globalOpacity),
+        size: ["s", "m", "l"].includes(fd.get("size")) ? fd.get("size") : "m",
+      };
+      await saveCardStyle();
     } catch (err) { $("#card-form-error").textContent = String(err); return; }
     $("#card-dialog").close(); toast(editingCardId ? "卡片已保存" : "卡片已创建"); editingCardId = null;
     homeLayout = null; await loadHomeLayout(); renderHomeCards(); loadHome();
   });
 });
 
+
+
+// ---------- 卡片外观弹窗（透明度/大小，内置卡+自定义卡+个人信息卡） ----------
+let appearanceCardId = null;
+function syncAppearanceLabels() {
+  $("#appearance-opacity-value").textContent = $("#appearance-opacity").value + "%";
+  $("#appearance-opacity").disabled = $("#appearance-follow").checked;
+}
+function previewAppearance() {
+  const el = cardElById(appearanceCardId);
+  if (!el) return;
+  el.classList.remove("size-s", "size-m", "size-l");
+  el.classList.add("size-" + $("#appearance-size").value);
+  if ($("#appearance-follow").checked) el.style.removeProperty("--card-alpha");
+  else el.style.setProperty("--card-alpha", Number($("#appearance-opacity").value) / 100);
+}
+function openAppearance(id) {
+  appearanceCardId = id;
+  const st = cardStyle.cards[id] || {};
+  $("#appearance-follow").checked = st.opacity == null;
+  $("#appearance-opacity").value = st.opacity ?? cardStyle.globalOpacity;
+  $("#appearance-size").value = st.size || "m";
+  syncAppearanceLabels();
+  $("#appearance-dialog").showModal();
+}
+for (const id of ["appearance-opacity", "appearance-size", "appearance-follow"])
+  $("#" + id)?.addEventListener("input", () => { syncAppearanceLabels(); previewAppearance(); });
+$("#appearance-cancel")?.addEventListener("click", () => {
+  applyCardStyle(cardElById(appearanceCardId), appearanceCardId); // 撤销预览
+  $("#appearance-dialog").close();
+});
+$("#appearance-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = appearanceCardId;
+  const entry = { size: $("#appearance-size").value };
+  if (!$("#appearance-follow").checked)
+    entry.opacity = clampOpacity($("#appearance-opacity").value, cardStyle.globalOpacity);
+  cardStyle.cards[id] = entry;
+  guard(async () => {
+    await saveCardStyle();
+    applyCardStyle(cardElById(id), id);
+    $("#appearance-dialog").close();
+    toast("卡片外观已保存");
+  });
+});
+document.querySelector('[data-appearance="profile"]')?.addEventListener("click", (e) => {
+  e.stopPropagation(); openAppearance("profile");
+});
 
 // ---------- 日历卡（中栏）：按日统计 创建/完成/未完成 ----------
 let calCursor = null; // {y, m}
@@ -968,6 +1083,9 @@ async function loadSettings() {
     f.elements.city.value = (await invoke("get_setting", { key: "weather_city" })) || "上海";
     f.elements.lat.value = (await invoke("get_setting", { key: "weather_lat" })) || "31.2304";
     f.elements.lon.value = (await invoke("get_setting", { key: "weather_lon" })) || "121.4737";
+    await loadCardStyle();
+    $("#global-opacity").value = cardStyle.globalOpacity;
+    $("#global-opacity-value").textContent = cardStyle.globalOpacity + "%";
   } catch (_) {}
 }
 $("#weather-form").addEventListener("submit", (e) => {
@@ -981,6 +1099,14 @@ $("#weather-form").addEventListener("submit", (e) => {
   });
 });
 loaders.settings = loadSettings;
+$("#global-opacity")?.addEventListener("input", (e) => {
+  cardStyle.globalOpacity = clampOpacity(e.target.value, 85);
+  $("#global-opacity-value").textContent = cardStyle.globalOpacity + "%";
+  applyGlobalOpacity(); // 实时预览，松手保存
+});
+$("#global-opacity")?.addEventListener("change", () => guard(async () => {
+  await saveCardStyle(); toast("全局透明度已保存");
+}));
 
 // ---------- 启动：周五自动跳周报 ----------
 window.addEventListener("DOMContentLoaded", () => {
@@ -1005,8 +1131,7 @@ function applyBackground(dataUrl) {
 async function loadBackground() {
   try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
 }
-$("#bg-file")?.addEventListener("change", (e) => guard(async () => {
-  const file = e.target.files[0];
+async function handleBgFile(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) { toast("图片太大了，请选 20MB 以内的"); return; }
   const bmp = await createImageBitmap(file);
@@ -1018,9 +1143,16 @@ $("#bg-file")?.addEventListener("change", (e) => guard(async () => {
   const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
   if (dataUrl.length > 3_500_000) { toast("压缩后仍过大，换一张图试试"); return; }
   await invoke("set_setting", { key: "bg_image", value: dataUrl });
-  applyBackground(dataUrl);
-  toast("背景图已设置");
-}));
+  applyBackground(dataUrl); // 直接替换旧图并预览
+  toast("背景图已更换");
+}
+for (const id of ["bg-file", "bg-file-home"])
+  $("#" + id)?.addEventListener("change", (e) => guard(async () => {
+    const file = e.target.files[0];
+    e.target.value = ""; // 清空以便再次选同一张图也能触发 change
+    await handleBgFile(file);
+  }));
+$("#bg-change-btn")?.addEventListener("click", () => $("#bg-file-home")?.click());
 $("#bg-remove")?.addEventListener("click", () => guard(async () => {
   await invoke("set_setting", { key: "bg_image", value: "" });
   applyBackground("");
