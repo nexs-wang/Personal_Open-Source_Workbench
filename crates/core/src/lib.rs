@@ -618,6 +618,12 @@ impl Store {
         conn.execute("UPDATE custom_cards SET title=?1,payload=?2 WHERE id=?3", params![title,payload,id]).map_err(db_err)?;
         Ok(())
     }
+    pub fn set_custom_card_col(&self, id:i64, col:&str) -> Result<()> {
+        if !["left","mid","right"].contains(&col) { return Err("卡片栏位不合法".into()); }
+        let n=self.lock().execute("UPDATE custom_cards SET col=?1 WHERE id=?2", params![col,id]).map_err(db_err)?;
+        if n==0 { return Err("卡片不存在".into()); }
+        Ok(())
+    }
     pub fn delete_custom_card(&self, id:i64) -> Result<()> {
         self.lock().execute("DELETE FROM custom_cards WHERE id=?1", params![id]).map_err(db_err)?;
         Ok(())
@@ -788,6 +794,9 @@ mod tests {
         assert!(s.add_custom_card("nope","x","{}","left").is_err());
         s.update_custom_card(id,"新标题","{\"url\":\"https://example.org\"}").unwrap();
         assert_eq!(s.list_custom_cards().unwrap()[0].title,"新标题");
+        s.set_custom_card_col(id,"right").unwrap();
+        assert_eq!(s.list_custom_cards().unwrap()[0].col,"right");
+        assert!(s.set_custom_card_col(id,"nope").is_err());
         s.delete_custom_card(id).unwrap();
         assert!(s.list_custom_cards().unwrap().is_empty());
     }
