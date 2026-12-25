@@ -44,4 +44,22 @@ ok("常用工具已删", !app.includes("common-tools") && !app.includes("常用�
 for (const sel of [".tile {",".link-card-btn",".cal-cell {"]) {
   const i=css.indexOf(sel); ok(`对比度 ${sel}`, /color:\s*#[0-9a-f]{6}/.test(css.slice(i,i+300)));
 }
+
+// 12 编辑文本卡保存不误报：编辑时 kind 下拉 disabled，FormData 不含 disabled 控件，
+// 提交必须从元素读 kind，否则 payload 为空触发后端「文本不能为空」
+ok("编辑提交从元素读kind", app.includes('const kind = $("#card-kind").value; // 编辑时') && !app.includes('const kind = fd.get("kind")'));
+ok("编辑文本payload取text字段", app.includes('kind === "note" || kind === "snippet") payload = { text: String(fd.get("text")) }'));
+// 13 编辑/创建按钮文字
+ok("创建按钮文字", html.includes('id="card-submit">创建</button>') && app.includes('$("#card-submit").textContent = "创建"'));
+ok("编辑按钮文字保存", app.includes('$("#card-submit").textContent = "保存"'));
+// 14 URL 协议默认 https、可切 http、编辑回填（抽取纯函数实测）
+ok("URL协议下拉默认https", app.includes('<option value="https" selected>https://</option>') && app.includes('<option value="http">http://</option>'));
+const fnSrc = app.slice(app.indexOf("function splitCardUrl"), app.indexOf("function refreshCardFields"));
+const { splitCardUrl, buildCardUrl } = new Function(fnSrc + "; return { splitCardUrl, buildCardUrl };")();
+ok("URL默认拼接https", buildCardUrl("https", "example.com") === "https://example.com");
+ok("URL切换http拼接", buildCardUrl("http", "example.com/a") === "http://example.com/a");
+ok("URL粘贴完整地址不重复协议", buildCardUrl("https", "https://example.com") === "https://example.com");
+ok("URL编辑回填https", JSON.stringify(splitCardUrl("https://example.com/x")) === JSON.stringify({protocol:"https",address:"example.com/x"}));
+ok("URL编辑回填http", JSON.stringify(splitCardUrl("http://example.com")) === JSON.stringify({protocol:"http",address:"example.com"}));
+ok("后端保留http/https校验", core.includes('u.starts_with("https://")||u.starts_with("http://")'));
 console.log(`\nselftest: ${n} passed`);
