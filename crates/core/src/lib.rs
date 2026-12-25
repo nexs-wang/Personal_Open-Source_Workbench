@@ -146,6 +146,17 @@ pub struct Shortcut {
     pub open_count: i64,
 }
 
+/// 用户自定义卡片：kind 决定 payload(JSON) 结构
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomCard {
+    pub id: i64,
+    pub kind: String,
+    pub title: String,
+    pub payload: String,
+    pub col: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WeeklyReport {
     pub monday: String,
@@ -194,6 +205,14 @@ CREATE TABLE IF NOT EXISTS shortcuts(
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   last_opened_at TEXT,
   open_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS custom_cards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  col TEXT NOT NULL DEFAULT 'left',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -549,6 +568,61 @@ impl Store {
     }
 
     // ----- 设置 -----
+
+    // ----- 自定义卡片 -----
+    pub fn validate_custom_card(kind: &str, title: &str, payload: &str, col: &str) -> Result<(String,String,String,String)> {
+        const KINDS: [&str;9] = ["apps","link","folder","note","countdown","clock","weather","snippet","todo"];
+        if !KINDS.contains(&kind) { return Err(format!("不支持的卡片类型：{kind}")); }
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 60 { return Err("卡片标题不能为空且不超过 60 字".into()); }
+        if !["left","mid","right"].contains(&col) { return Err("卡片栏位不合法".into()); }
+        if payload.len() > 20000 { return Err("卡片内容过大".into()); }
+        let v: serde_json::Value = serde_json::from_str(payload).map_err(|_| "卡片数据格式错误".to_string())?;
+        let obj = v.as_object().ok_or("卡片数据格式错误")?;
+        let get_str = |k:&str| obj.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        match kind {
+            "link" => { let u=get_str("url"); if !(u.starts_with("https://")||u.starts_with("http://")) || u.len()<10 { return Err("链接必须是 http/https 地址".into()); } }
+            "folder" => { if get_str("path").is_empty() { return Err("文件夹路径不能为空".into()); } }
+            "countdown" => { parse_date(&get_str("date"))?; }
+            "clock" => { if get_str("tz").is_empty() { return Err("时区不能为空".into()); } }
+            "weather" => {
+                let lat=obj.get("lat").and_then(|x|x.as_f64()).ok_or("纬度不合法")?;
+                let lon=obj.get("lon").and_then(|x|x.as_f64()).ok_or("经度不合法")?;
+                if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) { return Err("经纬度超出范围".into()); }
+            }
+            "note"|"snippet" => { if get_str("text").is_empty() { return Err("文本不能为空".into()); } }
+            "todo" => { if !obj.get("items").map(|x|x.is_array()).unwrap_or(false) { return Err("待办清单格式错误".into()); } }
+            "apps" => { if !obj.get("shortcut_ids").map(|x|x.is_array()).unwrap_or(false) { return Err("软件清单格式错误".into()); } }
+            _ => {}
+        }
+        Ok((kind.to_string(), title.to_string(), payload.to_string(), col.to_string()))
+    }
+    pub fn list_custom_cards(&self) -> Result<Vec<CustomCard>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT id,kind,title,payload,col,created_at FROM custom_cards ORDER BY id ASC").map_err(db_err)?;
+        let rows = stmt.query_map([], |r| Ok(CustomCard{ id:r.get(0)?, kind:r.get(1)?, title:r.get(2)?, payload:r.get(3)?, col:r.get(4)?, created_at:r.get(5)? })).map_err(db_err)?;
+        rows.collect::<std::result::Result<_,_>>().map_err(db_err)
+    }
+    pub fn add_custom_card(&self, kind:&str, title:&str, payload:&str, col:&str) -> Result<i64> {
+        let (kind,title,payload,col)=Self::validate_custom_card(kind,title,payload,col)?;
+        let conn=self.lock();
+        conn.execute("INSERT INTO custom_cards(kind,title,payload,col) VALUES(?1,?2,?3,?4)", params![kind,title,payload,col]).map_err(db_err)?;
+        Ok(conn.last_insert_rowid())
+    }
+    pub fn update_custom_card(&self, id:i64, title:&str, payload:&str) -> Result<()> {
+        let conn=self.lock();
+        let kind: String = conn.query_row("SELECT kind FROM custom_cards WHERE id=?1", params![id], |r|r.get(0))
+            .map_err(|_| "卡片不存在".to_string())?;
+        let col: String = conn.query_row("SELECT col FROM custom_cards WHERE id=?1", params![id], |r|r.get(0)).map_err(db_err)?;
+        let (_,title,payload,_)=Self::validate_custom_card(&kind,title,payload,&col)?;
+        conn.execute("UPDATE custom_cards SET title=?1,payload=?2 WHERE id=?3", params![title,payload,id]).map_err(db_err)?;
+        Ok(())
+    }
+    pub fn delete_custom_card(&self, id:i64) -> Result<()> {
+        self.lock().execute("DELETE FROM custom_cards WHERE id=?1", params![id]).map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock();
         let mut stmt = conn.prepare("SELECT value FROM settings WHERE key=?1").map_err(db_err)?;
@@ -702,6 +776,21 @@ mod tests {
         assert!(s.set_profile(&bad).is_err());
     }
 
+
+    #[test]
+    fn custom_cards_crud_and_validation() {
+        let s = Store::open_memory().unwrap();
+        let id = s.add_custom_card("link","文档","{\"url\":\"https://example.com\"}","left").unwrap();
+        assert_eq!(s.list_custom_cards().unwrap().len(),1);
+        assert!(s.add_custom_card("link","坏","{\"url\":\"javascript:alert(1)\"}","left").is_err());
+        assert!(s.add_custom_card("countdown","日","{\"date\":\"2026-13-01\"}","mid").is_err());
+        assert!(s.add_custom_card("weather","天","{\"lat\":999,\"lon\":0}","right").is_err());
+        assert!(s.add_custom_card("nope","x","{}","left").is_err());
+        s.update_custom_card(id,"新标题","{\"url\":\"https://example.org\"}").unwrap();
+        assert_eq!(s.list_custom_cards().unwrap()[0].title,"新标题");
+        s.delete_custom_card(id).unwrap();
+        assert!(s.list_custom_cards().unwrap().is_empty());
+    }
     #[test]
     fn shortcuts_crud_and_validation() {
         let s = Store::open_memory().unwrap();
