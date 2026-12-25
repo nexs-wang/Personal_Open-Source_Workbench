@@ -147,7 +147,16 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .tile-wrap:hover .app-del { display: block; }
 .tile-wrap .app-del:hover { background: #fdecec; color: #c0392b; }
 
-/* 今日任务 */
+/* 今日一卡双区：上待办 / 下已记录 */
+.today-zone + .today-zone { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(147,197,253,.55); }
+.zone-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #2b4a7a; margin-bottom: 4px; }
+.zone-toggle { width: 100%; background: none; padding: 2px; text-align: left; color: #2b4a7a; }
+.zone-toggle:hover { background: rgba(219,234,254,.55); }
+.zone-arrow { margin-left: auto; color: #71809a; }
+.complete-form { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 2px 12px 35px;
+  border-bottom: 1px solid rgba(147,197,253,.25); }
+.complete-form input { flex: 1; min-width: 90px; }
+.complete-form input[type="number"] { flex: none; width: 110px; }
 .task-row { display: flex; align-items: center; gap: 11px; padding: 10px 2px; border-bottom: 1px solid rgba(147,197,253,.25); }
 .task-row:last-child { border-bottom: 0; }
 .task-check {
@@ -243,7 +252,7 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 /* URL 多链接列表：一行一条，名称为主、域名为辅，hover 显示行内操作 */
 .link-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
 .link-row { display:flex; align-items:stretch; gap:2px; border-radius:12px;
-  background:rgba(239,246,255,.75); border:1px solid rgba(191,219,254,.55); }
+  background:rgba(239,246,255,.9); border:1px solid rgba(191,219,254,.55); }
 .link-row:hover, .link-row:focus-within { background:rgba(219,234,254,.9); border-color:rgba(147,197,253,.9); }
 .link-main { flex:1; min-width:0; display:flex; align-items:center; gap:10px; text-align:left;
   background:none; color:#1c2739; padding:9px 6px 9px 10px; border-radius:12px; cursor:pointer; }
@@ -268,10 +277,6 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .link-form { display:flex; flex-direction:column; gap:8px; margin-top:8px; padding:12px;
   border-radius:12px; background:rgba(255,255,255,.8); border:1px solid rgba(147,197,253,.7); }
 .link-form .form-actions { display:flex; gap:8px; justify-content:flex-end; }
-.size-s .link-main { padding:6px 4px 6px 8px; }
-.size-s .link-favicon { width:24px; height:24px; font-size:11px; border-radius:7px; }
-.size-l .link-main { padding:12px 8px 12px 12px; }
-.size-l .link-name { font-size:15px; }
 .note-area { width:100%; border:1px solid rgba(147,197,253,.6); border-radius:12px; padding:10px; resize:vertical; }
 .countdown-num { font-size:44px; font-weight:700; color:#2563eb; }
 .countdown-num span { font-size:16px; }
@@ -307,9 +312,8 @@ body.has-bg .home-card:not(.weather-card) { background:rgba(255,255,255,var(--ca
 #bg-preview { max-width:100%; max-height:220px; object-fit:cover; object-position:center;
   border-radius:12px; margin:10px auto 0; display:none; }
 
-/* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档。
-   三档都占满栏宽：小号靠紧凑内边距/字号/间距收紧高度，同列卡片随之跟随上移，
-   不再用 76% 宽度在右侧留空白（单列布局里相邻卡片补不进那块空位）。 */
+/* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档均占满栏宽，
+   小号为紧凑版（内边距/字号减小、高度收紧），同列卡片自动跟随上移不留空白。 */
 .home-card.size-s, .profile-card.size-s { width:100%; padding:12px 14px; font-size:12.5px; margin-bottom:12px; }
 .profile-card.size-s { padding:16px 12px 28px; }
 .home-card.size-s .card-head { margin-bottom:8px; }
@@ -322,6 +326,10 @@ body.has-bg .home-card:not(.weather-card) { background:rgba(255,255,255,var(--ca
 .home-card.size-s .clock-time { font-size:27px; }
 .profile-card.size-s .avatar-wrap, .profile-card.size-s .avatar { width:64px; height:64px; }
 .profile-card.size-l .avatar-wrap, .profile-card.size-l .avatar { width:120px; height:120px; }
+.home-card.size-s .link-row .link-main { padding:6px 6px 6px 8px; }
+.home-card.size-s .link-favicon { width:24px; height:24px; }
+.home-card.size-s .link-name { font-size:12.5px; }
+.home-card.size-l .link-name { font-size:15px; }
 .card-appearance { border:0; background:transparent; color:#94a3b8; font-size:13px; cursor:pointer; padding:2px 4px; }
 .card-appearance:hover { color:#2563eb; background:rgba(219,234,254,.8); border-radius:8px; }
 .profile-appearance { position:absolute; top:10px; left:12px; z-index:2; }

@@ -51,21 +51,20 @@ document.querySelectorAll("[data-back]").forEach((b) =>
 
 // ---------- 首页三栏卡片（参考图排版） ----------
 // 左：固定个人信息卡 + 快捷操作/存储空间（同栏可拖）
-// 中：今日任务/最近使用/今日工作记录（同栏可拖）
+// 中：今日（一卡双区：上待办/下已记录）/日历/最近使用（同栏可拖）
 // 右：日期天气/快捷入口（同栏可拖）
 // 拖拽：Pointer Events 手写，整卡非交互区域按下、移动超阈值才算拖拽；顺序存 settings.home_layout_v2。
 const HOME_COLS = {
   left: ["quick-actions", "storage"],
-  mid: ["tasks", "calendar", "recent", "today"],
+  mid: ["tasks", "calendar", "recent"],
   right: ["weather", "quick-entry"],
 };
 const CARD_DEFS = {
   "quick-actions": { title: "快捷操作", icon: "⚡", goto: null },
   "storage": { title: "存储空间", icon: "◔", goto: "settings" },
-  "tasks": { title: "今日任务", icon: "☑", goto: "tasks" },
+  "tasks": { title: "今日", icon: "☑", goto: "range" }, // 更多› 进区间记录页
   "calendar": { title: "日历", icon: "📅", goto: null },
   "recent": { title: "最近使用", icon: "◷", goto: null },
-  "today": { title: "今日工作记录", icon: "✎", goto: "records" },
   "weather": { title: "", icon: "", goto: null },
   "quick-entry": { title: "快捷入口", icon: "▦", goto: null },
 };
@@ -120,28 +119,33 @@ async function loadCustomCards() {
   try { customCards = await invoke("list_custom_cards"); } catch (_) { customCards = []; }
   return customCards;
 }
+// 布局合并（纯函数）：保留已保存位置；未知 id（如旧版 today 记录卡）过滤掉，
+// tasks 卡位置保留并改名「今日」；缺失的内置/自定义卡按默认栏补齐。旧数据不丢。
+function mergeHomeLayout(saved, homeCols, customs) {
+  const builtin = Object.values(homeCols).flat();
+  const allIds = new Set([...builtin, ...customs.map((c) => "custom-" + c.id)]);
+  const layout = { left: [], mid: [], right: [] };
+  const placed = new Set();
+  for (const col of Object.keys(homeCols)) {
+    const arr = saved && Array.isArray(saved[col]) ? saved[col] : [];
+    for (const id of arr) {
+      if (allIds.has(id) && !placed.has(id)) { layout[col].push(id); placed.add(id); }
+    }
+  }
+  for (const [col, ids] of Object.entries(homeCols))
+    for (const id of ids) if (!placed.has(id)) { layout[col].push(id); placed.add(id); }
+  for (const c of customs) {
+    const id = "custom-" + c.id;
+    if (!placed.has(id)) { (layout[c.col] = layout[c.col] || []).push(id); placed.add(id); }
+  }
+  return layout;
+}
 async function loadHomeLayout() {
   await loadCustomCards();
   await loadCardStyle();
   let saved = {};
   try { saved = JSON.parse(await invoke("get_setting", { key: "home_layout_v2" }) || "{}"); } catch (_) {}
-  const builtin = Object.values(HOME_COLS).flat();
-  const customIds = customCards.map((c) => "custom-" + c.id);
-  const allIds = new Set([...builtin, ...customIds]);
-  homeLayout = { left: [], mid: [], right: [] };
-  const placed = new Set();
-  for (const col of Object.keys(HOME_COLS)) {
-    const s = Array.isArray(saved[col]) ? saved[col] : [];
-    for (const id of s) {
-      if (allIds.has(id) && !placed.has(id)) { homeLayout[col].push(id); placed.add(id); }
-    }
-  }
-  for (const [col, ids] of Object.entries(HOME_COLS))
-    for (const id of ids) if (!placed.has(id)) { homeLayout[col].push(id); placed.add(id); }
-  for (const c of customCards) {
-    const id = "custom-" + c.id;
-    if (!placed.has(id)) { homeLayout[c.col] = homeLayout[c.col] || []; homeLayout[c.col].push(id); placed.add(id); }
-  }
+  homeLayout = mergeHomeLayout(saved, HOME_COLS, customCards);
   return homeLayout;
 }
 async function saveHomeLayout() {
@@ -403,7 +407,7 @@ async function loadHome() {
   cardBody("quick-actions").innerHTML = `<div class="tile-grid">
     <button class="tile" data-act="new-task"><span class="tile-icon">＋</span><span class="tile-name">新建任务</span></button>
     <button class="tile tint-green" data-act="new-record"><span class="tile-icon">✎</span><span class="tile-name">写工作记录</span></button>
-    <button class="tile tint-orange" data-act="weekly"><span class="tile-icon">▤</span><span class="tile-name">本周周报</span></button>
+    <button class="tile tint-orange" data-act="range"><span class="tile-icon">▤</span><span class="tile-name">区间记录</span></button>
     <button class="tile tint-purple" data-act="settings"><span class="tile-icon">⚙</span><span class="tile-name">设置中心</span></button>
   </div>`;
   cardBody("quick-actions").querySelectorAll("[data-act]").forEach((b) =>
@@ -411,7 +415,7 @@ async function loadHome() {
       const act = b.dataset.act;
       if (act === "new-task") { showView("tasks"); setTimeout(() => document.querySelector('#task-form [name="title"]')?.focus(), 50); }
       else if (act === "new-record") { showView("records"); setTimeout(() => document.querySelector('#record-form [name="content"]')?.focus(), 50); }
-      else if (act === "weekly") showView("weekly");
+      else if (act === "range") showView("range");
       else showView("settings");
     }));
 
@@ -425,8 +429,12 @@ async function loadHome() {
     <div class="storage-bar"><div class="storage-fill" style="width:${pct.toFixed(2)}%"></div></div>
     <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`;
 
-  // 中：今日任务（勾选、日期胶囊、星标=高优先级、卡内快速新建）
-  const taskRow = (t) => `<div class="task-row">
+  // 中：「今日」一卡双区——上区待办（勾选/星标/截止胶囊/快速新建），
+  // 下区今日已记录（默认展开可折叠，折叠状态存 settings）。勾选完成行内展开
+  // 项目/工时表单：完成并记录（工时可不填记 0h）或只完成不记录（跳过）。
+  let recordedCollapsed = false;
+  try { recordedCollapsed = (await invoke("get_setting", { key: "today_recorded_collapsed" })) === "1"; } catch (_) {}
+  const taskRow = (t) => `<div class="task-row" data-task-row="${t.id}">
     <button class="task-check ${t.done ? "done" : ""}" data-task-toggle="${t.id}" data-done="${t.done ? 1 : 0}"
       aria-label="${t.done ? "取消完成" : "完成"}：${esc(t.title)}">${t.done ? "✓" : ""}</button>
     <span class="task-title ${t.done ? "done-text" : ""}">${esc(t.title)}</span>
@@ -436,12 +444,33 @@ async function loadHome() {
   </div>`;
   const allTasks = [...h.pending_tasks, ...h.done_tasks];
   cardBody("tasks").innerHTML = `
-    ${allTasks.map(taskRow).join("") || '<p class="empty">暂无任务，在下面快速新建</p>'}
-    <form class="quick-add" id="quick-task-form">
-      <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
-      <input name="due_date" type="date" aria-label="截止日期（可选）">
-      <button type="submit">添加</button>
-    </form>`;
+    <div class="today-zone" data-zone="todo">
+      <div class="zone-head"><span>待办</span><span class="sub">${h.pending_tasks.length} 条</span></div>
+      ${allTasks.map(taskRow).join("") || '<p class="empty">暂无任务，在下面快速新建</p>'}
+      <form class="quick-add" id="quick-task-form">
+        <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
+        <input name="due_date" type="date" aria-label="截止日期（可选）">
+        <button type="submit">添加</button>
+      </form>
+    </div>
+    <div class="today-zone" data-zone="recorded">
+      <button class="zone-head zone-toggle" id="recorded-toggle" aria-expanded="${!recordedCollapsed}">
+        <span>今日已记录</span><span class="sub">${h.today_records.length} 条 · ${h.today_records.reduce((a, r) => a + r.hours, 0).toFixed(1)}h</span>
+        <span class="zone-arrow">${recordedCollapsed ? "▸" : "▾"}</span>
+      </button>
+      <div id="recorded-body" ${recordedCollapsed ? "hidden" : ""}>
+        <ul class="list">${h.today_records.map((r) =>
+          `<li><span class="tag">${esc(r.project || "未分类")}</span><span class="grow">${esc(r.content)}</span>
+           <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span></li>`).join("")
+          || '<li class="empty">今天还没有记录，完成任务或在下面记一条</li>'}</ul>
+        <form class="quick-add" id="quick-record-form">
+          <input name="content" placeholder="快速记一条，回车添加" required aria-label="记录内容">
+          <input name="project" placeholder="项目" aria-label="项目（可选）" style="flex:none;width:76px">
+          <input name="hours" type="number" step="0.5" min="0" placeholder="工时" aria-label="工时（可选）" style="flex:none;width:64px">
+          <button type="submit">记录</button>
+        </form>
+      </div>
+    </div>`;
   $("#quick-task-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -451,11 +480,58 @@ async function loadHome() {
       toast("任务已添加"); loadHome();
     });
   });
+  $("#quick-record-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    guard(async () => {
+      await invoke("add_record", { date: today(), project: fd.get("project") || "",
+        hours: Number(fd.get("hours")) || 0, status: "done", content: fd.get("content") });
+      toast("记录已添加"); loadHome();
+    });
+  });
+  $("#recorded-toggle").addEventListener("click", () => guard(async () => {
+    recordedCollapsed = !recordedCollapsed;
+    $("#recorded-body").hidden = recordedCollapsed;
+    $("#recorded-toggle").setAttribute("aria-expanded", String(!recordedCollapsed));
+    $("#recorded-toggle .zone-arrow").textContent = recordedCollapsed ? "▸" : "▾";
+    await invoke("set_setting", { key: "today_recorded_collapsed", value: recordedCollapsed ? "1" : "0" });
+  }));
   cardBody("tasks").querySelectorAll("[data-task-toggle]").forEach((b) =>
-    b.addEventListener("click", () => guard(async () => {
-      await invoke("set_task_done", { id: Number(b.dataset.taskToggle), done: b.dataset.done !== "1" });
-      loadHome();
-    })));
+    b.addEventListener("click", () => {
+      const id = Number(b.dataset.taskToggle);
+      if (b.dataset.done === "1") { // 取消完成：关联记录保留，再勾选时更新同一条
+        guard(async () => { await invoke("set_task_done", { id, done: false }); loadHome(); });
+        return;
+      }
+      // 完成：行内展开项目/工时表单（progressive disclosure，工时可跳过）
+      cardBody("tasks").querySelector(".complete-form")?.remove();
+      const row = b.closest("[data-task-row]");
+      const form = document.createElement("form");
+      form.className = "complete-form";
+      form.innerHTML = `
+        <input name="project" placeholder="项目（可选）" aria-label="项目（可选）">
+        <input name="hours" type="number" step="0.5" min="0" placeholder="工时（可不填）" aria-label="工时（可不填）">
+        <button type="submit">完成并记录</button>
+        <button type="button" class="ghost" data-complete-skip>只完成不记录</button>
+        <button type="button" class="ghost" data-complete-cancel>取消</button>`;
+      row.after(form);
+      form.querySelector('[name="project"]').focus();
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const hoursRaw = String(fd.get("hours") || "").trim();
+        guard(async () => {
+          await invoke("complete_task", { id, date: today(), withRecord: true,
+            project: fd.get("project") || "", hours: hoursRaw === "" ? null : Number(hoursRaw) });
+          toast("已完成并记录"); loadHome();
+        });
+      });
+      form.querySelector("[data-complete-skip]").addEventListener("click", () => guard(async () => {
+        await invoke("complete_task", { id, date: today(), withRecord: false, project: "", hours: null });
+        toast("已完成"); loadHome();
+      }));
+      form.querySelector("[data-complete-cancel]").addEventListener("click", () => form.remove());
+    }));
   cardBody("tasks").querySelectorAll("[data-task-star]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       const t = allTasks.find((x) => x.id === Number(b.dataset.taskStar));
@@ -475,12 +551,6 @@ async function loadHome() {
       <span class="recent-time">${relTime(sc.last_opened_at)}</span>
     </button>`).join("")
     : '<p class="empty">打开过软件后，这里会显示最近使用</p>';
-
-  // 中：今日工作记录
-  cardBody("today").innerHTML = `<ul class="list">${h.today_records.map((r) =>
-    `<li><span class="tag">${esc(r.project || "未分类")}</span><span class="grow">${esc(r.content)}</span>
-     <span class="sub">${r.hours}h · ${r.status === "done" ? "已完成" : "进行中"}</span></li>`).join("")
-    || '<li class="empty">今天还没有记录，点击卡片去添加</li>'}</ul>`;
 
   // 右：快捷入口（全部软件 + 添加）
   renderQuickEntry();
@@ -810,8 +880,8 @@ function openEditCard(c) {
     cb.checked = (p.shortcut_ids||[]).includes(Number(cb.value)));
   const st = cardStyle.cards["custom-" + c.id] || {};
   $("#card-opacity").value = st.opacity ?? cardStyle.globalOpacity;
-  $("#card-size").value = st.size || "m";
   $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
+  $("#card-size").value = st.size || "m";
   $("#card-dialog").showModal();
 }
 $("#card-kind").addEventListener("change", refreshCardFields);
@@ -1199,35 +1269,83 @@ $("#record-form").addEventListener("submit", (e) => {
 $("#record-query").addEventListener("input", () => { recordPage = 1; guard(loadRecords); });
 $("#record-prev").addEventListener("click", () => { if (recordPage > 1) { recordPage--; guard(loadRecords); } });
 $("#record-next").addEventListener("click", () => { recordPage++; guard(loadRecords); });
-$("#goto-weekly").addEventListener("click", () => showView("weekly"));
+$("#goto-range").addEventListener("click", () => showView("range"));
 loaders.records = () => {
   const dateInput = document.querySelector('#record-form [name="date"]');
   if (!dateInput.value) dateInput.value = today();
   return loadRecords();
 };
 
-// ---------- 周报 ----------
-let weekAnchor = today();
-let weekMarkdown = "";
-async function loadWeekly() {
-  const r = await invoke("weekly_report", { date: weekAnchor });
-  weekAnchor = r.monday;
-  weekMarkdown = r.markdown;
-  $("#weekly-range").textContent = `${r.monday} ~ ${r.sunday} · 共 ${r.total_hours.toFixed(1)} 小时`;
-  $("#weekly-md").textContent = r.markdown;
+// ---------- 区间工作记录（替代周报：自选区间/状态/项目） ----------
+// 快捷区间（纯函数）：today=今天，week=本周一至周日，month=本月首末日
+function rangePreset(preset, todayStr) {
+  const d = new Date(todayStr + "T00:00:00");
+  if (preset === "week") {
+    const monday = addDays(todayStr, -((d.getDay() + 6) % 7));
+    return { start: monday, end: addDays(monday, 6) };
+  }
+  if (preset === "month") {
+    const first = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+    const last = fmt(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+    return { start: first, end: last };
+  }
+  return { start: todayStr, end: todayStr };
 }
-$("#week-prev").addEventListener("click", () => { weekAnchor = addDays(weekAnchor, -7); guard(loadWeekly); });
-$("#week-next").addEventListener("click", () => { weekAnchor = addDays(weekAnchor, 7); guard(loadWeekly); });
-$("#week-this").addEventListener("click", () => { weekAnchor = today(); guard(loadWeekly); });
-$("#week-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(weekMarkdown); toast("周报已复制"); }
+let rangeMarkdown = "";
+function rangeParams() {
+  return {
+    start: $("#range-start").value, end: $("#range-end").value,
+    status: $("#range-status").value, project: $("#range-project").value,
+  };
+}
+async function loadRange() {
+  if (!$("#range-start").value) {
+    const w = rangePreset("week", today());
+    $("#range-start").value = w.start;
+    $("#range-end").value = w.end;
+  }
+  // 项目下拉：全部项目 + 未分类 + 已有项目（保留当前选择）
+  try {
+    const projects = await invoke("list_projects");
+    const sel = $("#range-project");
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">全部项目</option><option value="__none__">未分类</option>' +
+      projects.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+    sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+  } catch (_) {}
+  const r = await invoke("range_report", rangeParams());
+  rangeMarkdown = r.markdown;
+  $("#range-summary").textContent =
+    `${r.start} ~ ${r.end} · 记录 ${r.record_count} 条（已完成 ${r.done_count} / 进行中 ${r.doing_count}）` +
+    ` · 未完成任务 ${r.pending_task_count} 条 · 共 ${r.total_hours.toFixed(1)} 小时`;
+  $("#range-list").innerHTML = r.entries.map((e) => `<li>
+    <span class="sub">${esc(e.date)}</span>
+    <span class="tag">${esc(e.project || "未分类")}</span>
+    <span class="grow">${esc(e.title)}</span>
+    <span class="sub">${e.hours == null ? "任务" : e.hours + "h"} · ${
+      e.status === "done" ? "已完成" : e.status === "doing" ? "进行中" : "未完成"}</span></li>`).join("")
+    || '<li class="empty">该区间暂无符合条件的工作记录</li>';
+  $("#range-md").textContent = r.markdown;
+}
+document.querySelectorAll("[data-range-preset]").forEach((b) =>
+  b.addEventListener("click", () => {
+    const r = rangePreset(b.dataset.rangePreset, today());
+    $("#range-start").value = r.start;
+    $("#range-end").value = r.end;
+    guard(loadRange);
+  }));
+$("#range-generate").addEventListener("click", () => guard(loadRange));
+$("#range-status").addEventListener("change", () => guard(loadRange));
+$("#range-project").addEventListener("change", () => guard(loadRange));
+$("#range-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(rangeMarkdown); toast("区间记录已复制"); }
   catch (_) { toast("复制失败，请手动选中文本"); }
 });
-$("#week-export").addEventListener("click", () => guard(async () => {
-  const path = await invoke("export_weekly", { date: weekAnchor });
+$("#range-export").addEventListener("click", () => guard(async () => {
+  const path = await invoke("export_range", rangeParams());
   toast("已导出：" + path);
 }));
-loaders.weekly = loadWeekly;
+loaders.range = loadRange;
 
 // ---------- 设置 ----------
 async function loadSettings() {
@@ -1262,12 +1380,8 @@ $("#global-opacity")?.addEventListener("change", () => guard(async () => {
   await saveCardStyle(); toast("全局透明度已保存");
 }));
 
-// ---------- 启动：周五自动跳周报 ----------
-window.addEventListener("DOMContentLoaded", () => {
-  const isFriday = new Date().getDay() === 5;
-  showView(isFriday ? "weekly" : "home");
-  if (isFriday) toast("今天是周五，本周周报已自动生成");
-});
+// ---------- 启动 ----------
+window.addEventListener("DOMContentLoaded", () => showView("home"));
 
 // ---------- 背景图 ----------
 function applyBackground(dataUrl) {
@@ -1293,6 +1407,10 @@ function applyBackground(dataUrl) {
 async function loadBackground() {
   try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
 }
+const BG_MAX_EDGE = 1920; // 最长边上限
+const BG_QUALITY = 0.82; // JPEG 质量
+const BG_MAX_DATAURL = 3_500_000; // settings 存储上限约 3.5M 字符
+function bgScale(w, h, edge) { return Math.min(1, edge / Math.max(w, h)); }
 async function handleBgFile(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) { toast("图片太大了，请选 20MB 以内的"); return; }
@@ -1300,13 +1418,13 @@ async function handleBgFile(file) {
   let bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
   catch (_) { bmp = await createImageBitmap(file); }
-  const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const scale = bgScale(bmp.width, bmp.height, BG_MAX_EDGE);
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bmp.width * scale);
   canvas.height = Math.round(bmp.height * scale);
   canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-  if (dataUrl.length > 3_500_000) { toast("压缩后仍过大，换一张图试试"); return; }
+  const dataUrl = canvas.toDataURL("image/jpeg", BG_QUALITY);
+  if (dataUrl.length > BG_MAX_DATAURL) { toast("压缩后仍过大，换一张图试试"); return; }
   await invoke("set_setting", { key: "bg_image", value: dataUrl });
   applyBackground(dataUrl); // 直接替换旧图并预览
   toast("背景图已更换");

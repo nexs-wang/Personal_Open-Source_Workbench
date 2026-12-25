@@ -12,7 +12,7 @@
     <div id="toast" hidden></div>
 
     <section class="view" id="view-home">
-      <!-- 三栏布局（参考图）：左 个人/快捷操作/存储；中 今日任务/最近使用/今日记录；右 日期天气/快捷入口 -->
+      <!-- 三栏布局（参考图）：左 个人/快捷操作/存储；中 今日（一卡双区：待办+已记录）/日历/最近使用；右 日期天气/快捷入口 -->
       <div id="home-grid">
         <div class="home-col" id="col-left">
           <article class="card glass profile-card" id="card-profile" data-goto="profile"
@@ -86,7 +86,7 @@
 
     <section class="view" id="view-records" hidden>
       <div class="page-head"><button class="ghost back-btn" data-back>← 返回首页</button><h1>每日工作记录</h1>
-        <span class="grow"></span><button class="ghost" id="goto-weekly">▤ 本周周报</button></div>
+        <span class="grow"></span><button class="ghost" id="goto-range">▤ 区间记录</button></div>
       <form class="card form" id="record-form">
         <input name="date" type="date" required>
         <input name="project" placeholder="项目/分类">
@@ -101,18 +101,37 @@
       </div>
     </section>
 
-    <section class="view" id="view-weekly" hidden>
+    <section class="view" id="view-range" hidden>
       <div class="page-head"><button class="ghost back-btn" data-back>← 返回首页</button>
-        <h1>周报 <span class="sub" id="weekly-range"></span></h1></div>
-      <div class="toolbar">
-        <button id="week-prev">← 上一周</button>
-        <button id="week-this">本周</button>
-        <button id="week-next">下一周 →</button>
-        <span class="grow"></span>
-        <button id="week-copy">复制 Markdown</button>
-        <button id="week-export">导出到下载目录</button>
+        <h1>区间工作记录 <span class="sub" id="range-summary"></span></h1></div>
+      <div class="card">
+        <div class="toolbar" style="margin-top:0">
+          <button data-range-preset="today">今天</button>
+          <button data-range-preset="week">本周</button>
+          <button data-range-preset="month">本月</button>
+          <span class="sub">自定义</span>
+          <input type="date" id="range-start" aria-label="开始日期">
+          <span class="sub">至</span>
+          <input type="date" id="range-end" aria-label="结束日期">
+        </div>
+        <div class="toolbar">
+          <select id="range-status" aria-label="状态筛选">
+            <option value="all">全部</option>
+            <option value="done">已完成</option>
+            <option value="pending">未完成</option>
+          </select>
+          <select id="range-project" aria-label="项目筛选">
+            <option value="">全部项目</option>
+          </select>
+          <button id="range-generate">生成</button>
+          <span class="grow"></span>
+          <button id="range-copy">复制 Markdown</button>
+          <button id="range-export">导出到下载目录</button>
+        </div>
+        <p class="sub">口径：已完成=区间内已完成记录；未完成=进行中记录+截止日在区间内未勾选任务；选了项目时只统计该项目记录（任务无项目，不纳入）。</p>
       </div>
-      <div class="card"><pre id="weekly-md"></pre></div>
+      <div class="card"><ul class="list" id="range-list"></ul></div>
+      <div class="card"><pre id="range-md"></pre></div>
     </section>
 
     <section class="view" id="view-settings" hidden>

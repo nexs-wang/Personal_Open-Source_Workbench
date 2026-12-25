@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use workbench_core::{HomeData, Page, Profile, Shortcut, CustomCard, DayTaskStat, Store, Task, WeeklyReport, WorkRecord};
+use workbench_core::{HomeData, Page, Profile, Shortcut, CustomCard, DayTaskStat, RangeReport, Store, Task, WorkRecord};
 
 struct AppState {
     store: Store,
@@ -62,9 +62,23 @@ fn delete_record(state: State<AppState>, id: i64) -> CmdResult<()> {
     state.store.delete_record(id)
 }
 
+/// 勾选完成任务，可选生成关联记录（工时可跳过，task_id 幂等）
 #[tauri::command]
-fn weekly_report(state: State<AppState>, date: String) -> CmdResult<WeeklyReport> {
-    state.store.weekly_report(&date)
+fn complete_task(state: State<AppState>, id: i64, date: String, with_record: bool,
+                 project: String, hours: Option<f64>) -> CmdResult<Option<i64>> {
+    state.store.complete_task(id, &date, with_record, &project, hours)
+}
+
+/// 自选日期区间工作记录（状态/项目筛选，替代周报）
+#[tauri::command]
+fn range_report(state: State<AppState>, start: String, end: String,
+                status: String, project: String) -> CmdResult<RangeReport> {
+    state.store.range_report(&start, &end, &status, &project)
+}
+
+#[tauri::command]
+fn list_projects(state: State<AppState>) -> CmdResult<Vec<String>> {
+    state.store.list_projects()
 }
 
 /// 日历月视图数据：只查当月范围
@@ -101,12 +115,13 @@ fn db_path(state: State<AppState>) -> String {
     state.db_path.display().to_string()
 }
 
-/// 导出周报 Markdown 到系统下载目录，返回文件路径
+/// 导出区间工作记录 Markdown 到系统下载目录，返回文件路径
 #[tauri::command]
-fn export_weekly(app: tauri::AppHandle, state: State<AppState>, date: String) -> CmdResult<String> {
-    let report = state.store.weekly_report(&date)?;
+fn export_range(app: tauri::AppHandle, state: State<AppState>, start: String, end: String,
+                status: String, project: String) -> CmdResult<String> {
+    let report = state.store.range_report(&start, &end, &status, &project)?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let path = dir.join(format!("周报-{}.md", report.monday));
+    let path = dir.join(format!("工作记录-{}-{}.md", report.start, report.end));
     std::fs::write(&path, &report.markdown).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }
@@ -310,14 +325,16 @@ pub fn run() {
             add_record,
             update_record,
             delete_record,
-            weekly_report,
+            complete_task,
+            range_report,
+            list_projects,
             calendar_month,
             get_setting,
             set_setting,
             db_path,
             get_profile,
             set_profile,
-            export_weekly,
+            export_range,
             list_installed_apps,
             list_shortcuts,
             add_shortcut,

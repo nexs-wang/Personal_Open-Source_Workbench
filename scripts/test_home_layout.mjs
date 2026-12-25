@@ -1,6 +1,6 @@
 // 回归测试：删卡后布局清理 + 跨栏布局恢复（纯逻辑模拟，与 app.js loadHomeLayout 同规则）
 import assert from "node:assert";
-const HOME_COLS = { left:["quick-actions","storage"], mid:["tasks","recent","today"], right:["weather","quick-entry"] };
+const HOME_COLS = { left:["quick-actions","storage"], mid:["tasks","calendar","recent"], right:["weather","quick-entry"] };
 function buildLayout(saved, customCards) {
   const builtin = Object.values(HOME_COLS).flat();
   const allIds = new Set([...builtin, ...customCards.map(c=>"custom-"+c.id)]);

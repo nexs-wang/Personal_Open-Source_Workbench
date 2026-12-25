@@ -27,13 +27,16 @@ ok("倒计时默认7天后", app.includes("addDays(today(),7)"));
 ok("日历统计后端", core.includes("calendar_stats") && app.includes("n-created"));
 ok("日历文字非白色", /\.cal-cell \{ color:#1c2739/.test(css));
 // 8 背景图插入/移除
-ok("背景图插入", html.includes('id="bg-file"') && app.includes("createImageBitmap") && app.includes("1920"));
+ok("背景图插入", html.includes('id="bg-file"') && app.includes("createImageBitmap") && app.includes("BG_MAX_EDGE = 1920"));
 ok("背景图移除恢复默认", app.includes("bg-remove") && app.includes("已恢复默认背景"));
 ok("背景下卡片毛玻璃加深", css.includes("body.has-bg .card"));
 // 背景缩放数学
-const scale=(w,h)=>Math.min(1,1920/Math.max(w,h));
-ok("背景缩放 4000x3000→1920", Math.round(4000*scale(4000,3000))===1920);
-ok("背景小图不放大", scale(800,600)===1);
+const bgSrc = app.slice(app.indexOf("const BG_MAX_EDGE"), app.indexOf("async function handleBgFile"));
+const { BG_MAX_EDGE, BG_QUALITY, BG_MAX_DATAURL, bgScale } =
+  new Function(bgSrc + "; return { BG_MAX_EDGE, BG_QUALITY, BG_MAX_DATAURL, bgScale };")();
+ok("背景最长边1920质量0.82", BG_MAX_EDGE === 1920 && BG_QUALITY === 0.82 && BG_MAX_DATAURL === 3500000);
+ok("背景缩放 4000x3000→1920", Math.round(4000*bgScale(4000,3000,BG_MAX_EDGE))===1920);
+ok("背景小图不放大", bgScale(800,600,BG_MAX_EDGE)===1);
 // 9 快捷入口添加/打开
 ok("快捷入口添加软件", app.includes("list_installed_apps") && app.includes("add_shortcut"));
 ok("快捷入口点击打开", app.includes("open_shortcut"));
@@ -78,13 +81,13 @@ ok("背景预览缩进居中", css.includes("object-fit:cover") && css.includes(
 // 16 卡片透明度：全局+每卡，纯函数实测钳制/清洗
 const styleSrc = app.slice(app.indexOf("function clampOpacity"), app.indexOf("async function loadCardStyle"));
 const { clampOpacity, sanitizeCardStyle } = new Function(styleSrc + "; return { clampOpacity, sanitizeCardStyle };")();
-ok("透明度钳制下限40", clampOpacity(10, 85) === 40);
+ok("透明度钳制下限40", clampOpacity(5, 85) === 40 && clampOpacity(40, 85) === 40);
 ok("透明度钳制上限100", clampOpacity(150, 85) === 100);
 ok("透明度非法回默认", clampOpacity("x", 85) === 85);
 const cleaned = sanitizeCardStyle({ globalOpacity: 70, cards: {
   tasks: { opacity: 55, size: "l" }, bad: { opacity: 999, size: "xl" }, empty: {} } });
 ok("外观清洗全局", cleaned.globalOpacity === 70);
-ok("外观清洗每卡", cleaned.cards.tasks.opacity === 55 && cleaned.cards.tasks.size === "l");
+ok("外观清洗每卡透明度与大小", cleaned.cards.tasks.opacity === 55 && cleaned.cards.tasks.size === "l");
 ok("外观清洗非法尺寸剔除/透明度钳制", cleaned.cards.bad.opacity === 100 && !("size" in cleaned.cards.bad));
 ok("外观空条目剔除", !("empty" in cleaned.cards));
 ok("全局透明度滑杆", html.includes('id="global-opacity"') && app.includes("applyGlobalOpacity"));
@@ -92,12 +95,13 @@ ok("每卡外观按钮", app.includes("data-appearance") && html.includes('id="a
 ok("编辑卡透明度滑杆", html.includes('id="card-opacity"') && app.includes("cardStyle.cards[\"custom-\" + styleCardId]"));
 ok("透明度只改底色alpha", css.includes("rgba(255,255,255,var(--card-alpha") && !/\.home-card \{[^}]*opacity:/.test(css));
 ok("外观持久化", app.includes('"card_style_v1"') && app.includes("saveCardStyle"));
-// 17 卡片大小三档：类齐全、三档满栏宽（小号紧凑收紧高度、同列跟随上移不留空白）、跨栏保留
-for (const sz of ["size-s", "size-m", "size-l"]) ok(`卡片大小 ${sz}`, css.includes("." + sz));
-ok("小卡满宽不留右侧空白", /\.home-card\.size-s[^{]*\{ width:100%/.test(css) && !css.includes("width:76%"));
-ok("小卡紧凑收紧", css.includes(".home-card.size-s .card-head { margin-bottom:8px; }"));
-ok("大卡不超栏宽", /\.home-card\.size-l[^{]*\{ width:100%/.test(css));
-ok("大小按卡id持久化跨栏保留", app.includes("applyCardStyle(el, id)") && app.includes("cardStyle.cards[id] = entry"));
+// 17 卡片大小三档：小号满栏宽紧凑版消除留白，中号常规，大号加高
+ok("大小选择存在", html.includes('id="card-size"') && html.includes('id="appearance-size"'));
+ok("size类应用存在", app.includes('"size-s"') && app.includes('"size-m"') && app.includes('"size-l"'));
+ok("小卡满宽无76%留白", css.includes(".home-card.size-s, .profile-card.size-s { width:100%") && !css.includes("width:76%"));
+ok("小卡紧凑间距", css.includes(".home-card.size-s .card-head { margin-bottom:8px; }"));
+ok("大卡加高大字", css.includes(".home-card.size-l, .profile-card.size-l { width:100%; padding:24px; min-height:230px;"));
+ok("透明度滑杆下限40", (html.match(/min="40"/g) || []).length >= 3);
 ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
 
 
@@ -192,5 +196,41 @@ for (const marker of ["data-link-add", "data-link-edit", "data-link-del", "data-
 ok("URL行名称域名截断不撑破", css.includes(".link-name") && css.includes("text-overflow:ellipsis"));
 ok("后端多链接校验", core.includes('"links"') && core.includes("链接数量不能超过 50 条"));
 ok("编辑卡片保留其余链接", app.includes("normalizeLinkItems(parsePayload(customCards.find"));
+
+// 20 方案 A 一卡双区 + 去周报改区间记录
+ok("无周报入口/页面", !app.includes("weekly") && !html.includes("weekly") && !html.includes("本周周报"));
+ok("无周五自动跳转", !app.includes("isFriday") && app.includes('showView("home")'));
+ok("后端无周报API", !core.includes("weekly_report") && core.includes("range_report"));
+ok("今日卡单卡双区标记", app.includes('data-zone="todo"') && app.includes('data-zone="recorded"')
+  && app.includes('"tasks": { title: "今日"') && !app.includes('"today":'));
+ok("完成转记录表单与跳过", app.includes("complete-form") && app.includes("完成并记录")
+  && app.includes("只完成不记录") && app.includes("withRecord: false"));
+ok("已记录默认展开可折叠持久化", app.includes("today_recorded_collapsed") && app.includes("aria-expanded"));
+ok("区间页UI齐全", html.includes('id="view-range"') && html.includes('data-range-preset="week"')
+  && html.includes('id="range-status"') && html.includes('id="range-project"')
+  && html.includes('id="range-copy"') && html.includes('id="range-export"'));
+ok("后端状态映射与幂等键", core.includes("idx_records_task_id") && core.includes("ON CONFLICT(task_id)")
+  && core.includes("done_at") && core.includes("list_projects"));
+// 布局迁移纯函数：旧布局含 today 卡被移除，tasks 位置保留，自定义卡不丢
+const layoutSrc = app.slice(app.indexOf("function mergeHomeLayout"), app.indexOf("async function loadHomeLayout"));
+const { mergeHomeLayout } = new Function(layoutSrc + "; return { mergeHomeLayout };")();
+const cols = { left: ["quick-actions", "storage"], mid: ["tasks", "calendar", "recent"], right: ["weather", "quick-entry"] };
+const migrated = mergeHomeLayout(
+  { left: ["storage", "quick-actions"], mid: ["calendar", "tasks", "today", "recent", "custom-7"], right: ["quick-entry", "weather"] },
+  cols, [{ id: 7, col: "mid" }]);
+ok("旧布局today卡移除", !Object.values(migrated).flat().includes("today"));
+ok("旧布局tasks位置保留", migrated.mid.indexOf("tasks") === 1 && migrated.mid.includes("custom-7"));
+ok("布局迁移补齐缺失卡", JSON.stringify(mergeHomeLayout({}, cols, []).mid) === JSON.stringify(cols.mid));
+// 快捷区间纯函数（含跨月/周日边界）
+const rangeSrc = app.slice(app.indexOf("function rangePreset"), app.indexOf("let rangeMarkdown"));
+const pad2 = (n) => String(n).padStart(2, "0");
+const fmt2 = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const addDays2 = (dateStr, n) => { const d = new Date(dateStr + "T00:00:00"); d.setDate(d.getDate() + n); return fmt2(d); };
+const { rangePreset } = new Function("addDays", "pad", "fmt", rangeSrc + "; return { rangePreset };")(addDays2, pad2, fmt2);
+ok("区间预设今天", JSON.stringify(rangePreset("today", "2026-12-25")) === JSON.stringify({ start: "2026-12-25", end: "2026-12-25" }));
+ok("区间预设本周(周五)", JSON.stringify(rangePreset("week", "2026-12-25")) === JSON.stringify({ start: "2026-12-21", end: "2026-12-27" }));
+ok("区间预设本周(周日)", JSON.stringify(rangePreset("week", "2026-12-27")) === JSON.stringify({ start: "2026-12-21", end: "2026-12-27" }));
+ok("区间预设本月", JSON.stringify(rangePreset("month", "2026-12-25")) === JSON.stringify({ start: "2026-12-01", end: "2026-12-31" }));
+ok("区间预设二月闰年", rangePreset("month", "2024-02-10").end === "2024-02-29");
 
 console.log(`\nselftest: ${n} passed`);

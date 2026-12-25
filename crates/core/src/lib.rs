@@ -85,6 +85,7 @@ pub struct Task {
     pub priority: i64, // 0 低 1 中 2 高
     pub done: bool,
     pub due_date: Option<String>,
+    pub done_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -97,6 +98,7 @@ pub struct WorkRecord {
     pub hours: f64,
     pub status: String, // done | doing
     pub content: String,
+    pub task_id: Option<i64>, // 完成转记录的来源任务（幂等键），手动记录为 None
     pub created_at: String,
 }
 
@@ -160,14 +162,29 @@ pub struct CustomCard {
 #[derive(Debug, Clone, Serialize)]
 pub struct DayTaskStat { pub date:String, pub created:i64, pub completed:i64, pub pending:i64 }
 
+/// 日期区间工作记录汇总（替代旧周报：区间/状态/项目均由用户自选）
 #[derive(Debug, Clone, Serialize)]
-pub struct WeeklyReport {
-    pub monday: String,
-    pub sunday: String,
+pub struct RangeEntry {
+    pub date: String,
+    pub kind: String,   // record | task
+    pub title: String,
+    pub project: String,
+    pub hours: Option<f64>, // 任务无工时
+    pub status: String, // done | doing | pending
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RangeReport {
+    pub start: String,
+    pub end: String,
+    pub status: String,  // done | pending | all
+    pub project: String, // 空=全部项目；__none__=未分类
     pub total_hours: f64,
     pub record_count: i64,
     pub done_count: i64,
     pub doing_count: i64,
+    pub pending_task_count: i64,
+    pub entries: Vec<RangeEntry>,
     pub markdown: String,
 }
 
@@ -185,6 +202,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   priority INTEGER NOT NULL DEFAULT 1,
   done INTEGER NOT NULL DEFAULT 0,
   due_date TEXT,
+  done_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -197,8 +215,10 @@ CREATE TABLE IF NOT EXISTS records(
   hours REAL NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'done',
   content TEXT NOT NULL,
+  task_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_records_task_id ON records(task_id) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(date DESC, id DESC);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shortcuts(
@@ -239,18 +259,33 @@ impl Store {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    /// 旧库迁移：shortcuts 补 last_opened_at / open_count 列（已存在则跳过）
+    /// 旧库迁移：补列（已存在则跳过），旧数据原样保留
     fn migrate(conn: &Connection) -> Result<()> {
-        let mut stmt = conn.prepare("PRAGMA table_info(shortcuts)").map_err(db_err)?;
-        let cols: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1))
-            .map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)?;
-        drop(stmt);
-        if !cols.iter().any(|c| c == "last_opened_at") {
+        fn cols(conn: &Connection, table: &str) -> Result<Vec<String>> {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(db_err)?;
+            let v: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1))
+                .map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)?;
+            Ok(v)
+        }
+        let sc = cols(conn, "shortcuts")?;
+        if !sc.iter().any(|c| c == "last_opened_at") {
             conn.execute("ALTER TABLE shortcuts ADD COLUMN last_opened_at TEXT", []).map_err(db_err)?;
         }
-        if !cols.iter().any(|c| c == "open_count") {
+        if !sc.iter().any(|c| c == "open_count") {
             conn.execute("ALTER TABLE shortcuts ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0", []).map_err(db_err)?;
         }
+        if !cols(conn, "tasks")?.iter().any(|c| c == "done_at") {
+            conn.execute("ALTER TABLE tasks ADD COLUMN done_at TEXT", []).map_err(db_err)?;
+            // 旧已完成任务以 updated_at 近似完成时间，日历口径不丢
+            conn.execute("UPDATE tasks SET done_at=updated_at WHERE done=1 AND done_at IS NULL", [])
+                .map_err(db_err)?;
+        }
+        if !cols(conn, "records")?.iter().any(|c| c == "task_id") {
+            conn.execute("ALTER TABLE records ADD COLUMN task_id INTEGER", []).map_err(db_err)?;
+        }
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_records_task_id ON records(task_id) WHERE task_id IS NOT NULL",
+            []).map_err(db_err)?;
         Ok(())
     }
 
@@ -291,11 +326,50 @@ impl Store {
     }
 
     pub fn set_task_done(&self, id: i64, done: bool) -> Result<()> {
+        // done_at 只在未完成->完成时写入；取消完成清空
         let n = self.lock().execute(
-            "UPDATE tasks SET done=?1,updated_at=datetime('now','localtime') WHERE id=?2",
+            "UPDATE tasks SET done=?1,
+               done_at=CASE WHEN ?1=1 AND done=0 THEN datetime('now','localtime')
+                            WHEN ?1=0 THEN NULL ELSE done_at END,
+               updated_at=datetime('now','localtime') WHERE id=?2",
             params![done as i64, id],
         ).map_err(db_err)?;
         if n == 0 { Err("任务不存在".into()) } else { Ok(()) }
+    }
+
+    /// 勾选完成任务，可选同时生成一条关联工作记录（方案 A 一卡双区）。
+    /// with_record=false（跳过）只标记完成；true 时以 task_id 为幂等键 upsert 记录，
+    /// 取消勾选再勾选只更新同一条记录，不重复生成。工时可为 None（记 0h）。
+    /// 返回生成的记录 id（跳过时 None）。
+    pub fn complete_task(&self, id: i64, date: &str, with_record: bool,
+                         project: &str, hours: Option<f64>) -> Result<Option<i64>> {
+        parse_date(date)?;
+        let hours = hours.unwrap_or(0.0);
+        if !hours.is_finite() || hours < 0.0 {
+            return Err("工时不能为负数".into());
+        }
+        let mut conn = self.lock();
+        let title: String = conn.query_row("SELECT title FROM tasks WHERE id=?1", params![id], |r| r.get(0))
+            .map_err(|_| "任务不存在".to_string())?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE tasks SET done=1,
+               done_at=CASE WHEN done=0 THEN datetime('now','localtime') ELSE done_at END,
+               updated_at=datetime('now','localtime') WHERE id=?1",
+            params![id]).map_err(db_err)?;
+        let record_id = if with_record {
+            tx.execute(
+                "INSERT INTO records(date,project,hours,status,content,task_id)
+                 VALUES(?1,?2,?3,'done',?4,?5)
+                 ON CONFLICT(task_id) WHERE task_id IS NOT NULL DO UPDATE SET
+                   date=excluded.date, project=excluded.project, hours=excluded.hours,
+                   status='done', content=excluded.content",
+                params![date, project.trim(), hours, title, id]).map_err(db_err)?;
+            Some(tx.query_row("SELECT id FROM records WHERE task_id=?1", params![id], |r| r.get(0))
+                .map_err(db_err)?)
+        } else { None };
+        tx.commit().map_err(db_err)?;
+        Ok(record_id)
     }
 
     pub fn delete_task(&self, id: i64) -> Result<()> {
@@ -306,7 +380,7 @@ impl Store {
     fn query_tasks(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql], limit: i64, offset: i64) -> Result<Vec<Task>> {
         let conn = self.lock();
         let sql = format!(
-            "SELECT id,title,notes,priority,done,due_date,created_at,updated_at FROM tasks {where_sql} \
+            "SELECT id,title,notes,priority,done,due_date,done_at,created_at,updated_at FROM tasks {where_sql} \
              ORDER BY done ASC, (due_date IS NULL) ASC, due_date ASC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut stmt = conn.prepare(&sql).map_err(db_err)?;
@@ -316,8 +390,8 @@ impl Store {
         let rows = stmt.query_map(all.as_slice(), |r| {
             Ok(Task {
                 id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, priority: r.get(3)?,
-                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?,
-                created_at: r.get(6)?, updated_at: r.get(7)?,
+                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?, done_at: r.get(6)?,
+                created_at: r.get(7)?, updated_at: r.get(8)?,
             })
         }).map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
@@ -392,7 +466,7 @@ impl Store {
     fn query_records(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql], limit: i64, offset: i64) -> Result<Vec<WorkRecord>> {
         let conn = self.lock();
         let sql = format!(
-            "SELECT id,date,project,hours,status,content,created_at FROM records {where_sql} \
+            "SELECT id,date,project,hours,status,content,task_id,created_at FROM records {where_sql} \
              ORDER BY date DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut stmt = conn.prepare(&sql).map_err(db_err)?;
@@ -402,7 +476,7 @@ impl Store {
         let rows = stmt.query_map(all.as_slice(), |r| {
             Ok(WorkRecord {
                 id: r.get(0)?, date: r.get(1)?, project: r.get(2)?, hours: r.get(3)?,
-                status: r.get(4)?, content: r.get(5)?, created_at: r.get(6)?,
+                status: r.get(4)?, content: r.get(5)?, task_id: r.get(6)?, created_at: r.get(7)?,
             })
         }).map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
@@ -438,7 +512,7 @@ impl Store {
     pub fn home(&self, today: &str, feed_page: i64, feed_size: i64) -> Result<HomeData> {
         parse_date(today)?;
         let pending_tasks = self.query_tasks("WHERE done=0", &[], 5, 0)?;
-        let done_tasks = self.query_tasks("WHERE done=1", &[], 5, 0)?;
+        let done_tasks = self.query_tasks("WHERE done=1 AND substr(done_at,1,10)=?", &[&today], 5, 0)?;
         let today_records = self.query_records("WHERE date=?", &[&today], 50, 0)?;
         let feed_page = feed_page.max(1);
         let feed_size = feed_size.clamp(1, 50);
@@ -465,14 +539,63 @@ impl Store {
         })
     }
 
-    // ----- 周报 -----
-    pub fn weekly_report(&self, any_date_in_week: &str) -> Result<WeeklyReport> {
-        let monday = monday_of(any_date_in_week)?;
-        let sunday = add_days(&monday, 6)?;
-        let records = self.records_between(&monday, &sunday)?;
+    // ----- 日期区间工作记录（替代周报） -----
+
+    /// 已有项目名（非空、去重排序），供区间页项目筛选下拉
+    pub fn list_projects(&self) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT project FROM records WHERE project<>'' ORDER BY project ASC").map_err(db_err)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    }
+
+    /// 自选日期区间生成工作记录。状态映射（定版口径）：
+    /// done=区间内 records done；pending=records doing + 截止日在区间内未勾选任务；all=两者都取。
+    /// 项目筛选只作用于记录（任务无项目）：project 非空时未完成任务不纳入；
+    /// project="__none__" 表示未分类（project=''）。总工时只算记录。
+    pub fn range_report(&self, start: &str, end: &str, status: &str, project: &str) -> Result<RangeReport> {
+        if parse_date(start)? > parse_date(end)? {
+            return Err("开始日期不能晚于结束日期".into());
+        }
+        let status = match status {
+            "done" => "done",
+            "pending" | "doing" => "pending",
+            "all" | "" => "all",
+            _ => return Err("状态筛选不合法".into()),
+        };
+        let project = project.trim();
+        let mut records = self.records_between(start, end)?;
+        records.retain(|r| {
+            let status_ok = match status {
+                "done" => r.status == "done",
+                "pending" => r.status == "doing",
+                _ => true,
+            };
+            let project_ok = if project.is_empty() { true }
+                else if project == "__none__" { r.project.is_empty() }
+                else { r.project == project };
+            status_ok && project_ok
+        });
+        // 未完成任务无项目：选了具体项目（含未分类）时不纳入，避免口径含糊
+        let pending_tasks = if status != "done" && project.is_empty() {
+            self.query_tasks("WHERE done=0 AND due_date>=? AND due_date<=?",
+                             &[&start, &end], 10000, 0)?
+        } else { Vec::new() };
+
         let total_hours: f64 = records.iter().map(|r| r.hours).sum();
         let done_count = records.iter().filter(|r| r.status == "done").count() as i64;
         let doing_count = records.len() as i64 - done_count;
+
+        let mut entries: Vec<RangeEntry> = records.iter().map(|r| RangeEntry {
+            date: r.date.clone(), kind: "record".into(), title: r.content.clone(),
+            project: r.project.clone(), hours: Some(r.hours), status: r.status.clone(),
+        }).collect();
+        entries.extend(pending_tasks.iter().map(|t| RangeEntry {
+            date: t.due_date.clone().unwrap_or_default(), kind: "task".into(),
+            title: t.title.clone(), project: String::new(), hours: None, status: "pending".into(),
+        }));
+        entries.sort_by(|a, b| a.date.cmp(&b.date).then(a.kind.cmp(&b.kind)));
 
         let mut by_project: BTreeMap<String, (f64, i64)> = BTreeMap::new();
         for r in &records {
@@ -484,33 +607,47 @@ impl Store {
         let mut projects: Vec<_> = by_project.into_iter().collect();
         projects.sort_by(|a, b| b.1.0.partial_cmp(&a.1.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        let mut md = format!("# 周报（{monday} ~ {sunday}）\n\n");
-        if records.is_empty() {
-            md.push_str("本周暂无工作记录。\n");
+        let status_label = match status { "done" => "已完成", "pending" => "未完成", _ => "全部" };
+        let mut md = format!("# 工作记录（{start} ~ {end}）\n\n");
+        md.push_str(&format!(
+            "- 筛选：{status_label}{}\n- 工作记录：{} 条（已完成 {} / 进行中 {}）\n- 未完成任务：{} 条\n- 总工时：{:.1} 小时\n",
+            if project.is_empty() { String::new() }
+            else if project == "__none__" { " · 项目：未分类".to_string() }
+            else { format!(" · 项目：{project}") },
+            records.len(), done_count, doing_count, pending_tasks.len(), total_hours));
+        if entries.is_empty() {
+            md.push_str("\n该区间暂无符合条件的工作记录。\n");
         } else {
-            md.push_str(&format!(
-                "- 工作记录：{} 条（已完成 {} / 进行中 {}）\n- 总工时：{:.1} 小时\n\n## 项目投入\n\n",
-                records.len(), done_count, doing_count, total_hours
-            ));
-            for (name, (hours, count)) in &projects {
-                let pct = if total_hours > 0.0 { hours / total_hours * 100.0 } else { 0.0 };
-                md.push_str(&format!("- {name}：{hours:.1} 小时（{pct:.0}%），{count} 条\n"));
+            if !projects.is_empty() {
+                md.push_str("\n## 项目投入\n\n");
+                for (name, (hours, count)) in &projects {
+                    let pct = if total_hours > 0.0 { hours / total_hours * 100.0 } else { 0.0 };
+                    md.push_str(&format!("- {name}：{hours:.1} 小时（{pct:.0}%），{count} 条\n"));
+                }
             }
-            md.push_str("\n## 每日明细\n");
+            md.push_str("\n## 明细\n");
             let mut cur = String::new();
-            for r in &records {
-                if r.date != cur {
-                    cur = r.date.clone();
+            for e in &entries {
+                if e.date != cur {
+                    cur = e.date.clone();
                     md.push_str(&format!("\n### {cur}\n\n"));
                 }
-                let mark = if r.status == "done" { "已完成" } else { "进行中" };
-                let proj = if r.project.is_empty() { String::new() } else { format!("[{}] ", r.project) };
-                md.push_str(&format!("- {proj}{}（{:.1}h，{mark}）\n", r.content, r.hours));
+                let mark = match e.status.as_str() {
+                    "done" => "已完成", "doing" => "进行中", _ => "未完成",
+                };
+                let proj = if e.project.is_empty() { String::new() } else { format!("[{}] ", e.project) };
+                match e.hours {
+                    Some(h) => md.push_str(&format!("- {proj}{}（{:.1}h，{mark}）\n", e.title, h)),
+                    None => md.push_str(&format!("- {proj}{}（任务，截止 {}，{mark}）\n", e.title, e.date)),
+                }
             }
         }
-        Ok(WeeklyReport {
-            monday, sunday, total_hours,
-            record_count: records.len() as i64, done_count, doing_count, markdown: md,
+        Ok(RangeReport {
+            start: start.to_string(), end: end.to_string(),
+            status: status.to_string(), project: project.to_string(),
+            total_hours, record_count: records.len() as i64,
+            done_count, doing_count, pending_task_count: pending_tasks.len() as i64,
+            entries, markdown: md,
         })
     }
 
@@ -650,7 +787,7 @@ impl Store {
     }
 
 
-    /// 日历月统计：created=当天创建数，completed=当天完成数(updated_at)，pending=当天创建且未完成数
+    /// 日历月统计：created=当天创建数，completed=当天完成数(done_at)，pending=当天创建且未完成数
     pub fn calendar_stats(&self, year:i64, month:u32) -> Result<Vec<DayTaskStat>> {
         if !(1..=12).contains(&month) { return Err("月份不合法".into()); }
         let prefix = format!("{year:04}-{month:02}");
@@ -659,7 +796,7 @@ impl Store {
           "SELECT d, SUM(created), SUM(completed), SUM(pending) FROM (
              SELECT substr(created_at,1,10) d, 1 created, 0 completed, CASE WHEN done=0 THEN 1 ELSE 0 END pending FROM tasks
              UNION ALL
-             SELECT substr(updated_at,1,10) d, 0, 1, 0 FROM tasks WHERE done=1
+             SELECT substr(done_at,1,10) d, 0, 1, 0 FROM tasks WHERE done=1 AND done_at IS NOT NULL
            ) WHERE substr(d,1,7)=?1 GROUP BY d ORDER BY d").map_err(db_err)?;
         let rows=stmt.query_map(params![prefix],|r|Ok(DayTaskStat{date:r.get(0)?,created:r.get(1)?,completed:r.get(2)?,pending:r.get(3)?})).map_err(db_err)?;
         rows.collect::<std::result::Result<_,_>>().map_err(db_err)
@@ -668,10 +805,10 @@ impl Store {
         parse_date(date)?;
         let conn=self.lock();
         let mut stmt=conn.prepare(
-          "SELECT id,title,notes,priority,done,due_date,created_at,updated_at FROM tasks
-           WHERE substr(created_at,1,10)=?1 OR due_date=?1 OR (done=1 AND substr(updated_at,1,10)=?1)
+          "SELECT id,title,notes,priority,done,due_date,done_at,created_at,updated_at FROM tasks
+           WHERE substr(created_at,1,10)=?1 OR due_date=?1 OR (done=1 AND substr(done_at,1,10)=?1)
            ORDER BY done ASC, id DESC LIMIT 100").map_err(db_err)?;
-        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,created_at:r.get(6)?,updated_at:r.get(7)?})).map_err(db_err)?;
+        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,done_at:r.get(6)?,created_at:r.get(7)?,updated_at:r.get(8)?})).map_err(db_err)?;
         rows.collect::<std::result::Result<_,_>>().map_err(db_err)
     }
 
@@ -764,21 +901,126 @@ mod tests {
     }
 
     #[test]
-    fn weekly_report_aggregates() {
+    fn range_report_status_mapping_and_bounds() {
         let s = Store::open_memory().unwrap();
-        s.add_record("2026-12-21", "项目A", 3.0, "done", "写需求文档").unwrap();
+        s.add_record("2026-12-21", "项目A", 3.0, "done", "写需求文档").unwrap(); // 起始日（含）
         s.add_record("2026-12-23", "项目A", 2.5, "doing", "联调接口").unwrap();
-        s.add_record("2026-12-24", "工具", 4.0, "done", "写周报工具").unwrap();
-        s.add_record("2026-12-28", "项目A", 9.0, "done", "下周的事").unwrap(); // 下周一，应排除
-        let r = s.weekly_report("2026-12-25").unwrap();
-        assert_eq!(r.monday, "2026-12-21");
-        assert_eq!(r.sunday, "2026-12-27");
-        assert_eq!(r.record_count, 3);
-        assert!((r.total_hours - 9.5).abs() < 1e-9);
-        assert_eq!(r.done_count, 2);
-        assert_eq!(r.doing_count, 1);
-        assert!(r.markdown.contains("项目A：5.5 小时（58%）"));
-        assert!(!r.markdown.contains("下周的事"));
+        s.add_record("2026-12-27", "工具", 4.0, "done", "区间末日工作").unwrap(); // 结束日（含）
+        s.add_record("2026-12-28", "项目A", 9.0, "done", "区间外").unwrap();
+        s.add_record("2026-12-20", "项目A", 9.0, "done", "区间前").unwrap();
+        s.add_task("区间内未完成", "", 1, Some("2026-12-25")).unwrap();
+        s.add_task("区间外未完成", "", 1, Some("2026-12-30")).unwrap();
+        let done_task = s.add_task("已勾选任务不进未完成", "", 1, Some("2026-12-25")).unwrap();
+        s.set_task_done(done_task, true).unwrap();
+
+        // 全部：done 记录 + doing 记录 + 区间内未完成任务；边界含起止日
+        let all = s.range_report("2026-12-21", "2026-12-27", "all", "").unwrap();
+        assert_eq!(all.record_count, 3);
+        assert_eq!(all.done_count, 2);
+        assert_eq!(all.doing_count, 1);
+        assert_eq!(all.pending_task_count, 1);
+        assert!((all.total_hours - 9.5).abs() < 1e-9);
+        assert!(all.markdown.contains("项目A：5.5 小时（58%）"));
+        assert!(all.markdown.contains("区间内未完成"));
+        assert!(!all.markdown.contains("区间外"));
+        assert!(!all.markdown.contains("区间前"));
+
+        // 已完成：只取 records done，不含任务
+        let done = s.range_report("2026-12-21", "2026-12-27", "done", "").unwrap();
+        assert_eq!((done.record_count, done.done_count, done.pending_task_count), (2, 2, 0));
+        assert!((done.total_hours - 7.0).abs() < 1e-9);
+
+        // 未完成：records doing + 截止日在区间内未勾选任务
+        let pending = s.range_report("2026-12-21", "2026-12-27", "pending", "").unwrap();
+        assert_eq!((pending.record_count, pending.doing_count, pending.pending_task_count), (1, 1, 1));
+        assert!((pending.total_hours - 2.5).abs() < 1e-9);
+
+        // 项目筛选：只取该项目记录；任务无项目，筛选时不纳入
+        let proj = s.range_report("2026-12-21", "2026-12-27", "all", "项目A").unwrap();
+        assert_eq!((proj.record_count, proj.pending_task_count), (2, 0));
+        assert!((proj.total_hours - 5.5).abs() < 1e-9);
+        assert_eq!(s.list_projects().unwrap(), vec!["工具".to_string(), "项目A".to_string()]);
+
+        // 空区间与非法参数
+        let empty = s.range_report("2027-01-01", "2027-01-31", "all", "").unwrap();
+        assert_eq!((empty.record_count, empty.pending_task_count), (0, 0));
+        assert!(empty.markdown.contains("暂无符合条件"));
+        assert!(s.range_report("2026-12-27", "2026-12-21", "all", "").is_err());
+        assert!(s.range_report("2026-12-21", "2026-12-27", "nope", "").is_err());
+    }
+
+    #[test]
+    fn complete_task_record_idempotent_and_skip() {
+        let s = Store::open_memory().unwrap();
+        // 跳过：只完成不生成记录，done_at 写入
+        let t1 = s.add_task("跳过工时", "", 1, None).unwrap();
+        assert_eq!(s.complete_task(t1, "2026-12-25", false, "", None).unwrap(), None);
+        let got = &s.list_tasks(Some(true), "跳过工时", 1, 10).unwrap().items[0];
+        assert!(got.done && got.done_at.is_some());
+        assert_eq!(s.list_records("", 1, 10).unwrap().total, 0);
+        // 取消完成清空 done_at
+        s.set_task_done(t1, false).unwrap();
+        assert!(s.list_tasks(Some(false), "跳过工时", 1, 10).unwrap().items[0].done_at.is_none());
+
+        // 完成并记录（工时可空记 0h）；取消再勾选只更新同一条，不重复
+        let t2 = s.add_task("写方案", "", 2, Some("2026-12-25")).unwrap();
+        let rid = s.complete_task(t2, "2026-12-25", true, "项目A", None).unwrap().unwrap();
+        let recs = s.list_records("", 1, 10).unwrap();
+        assert_eq!(recs.total, 1);
+        assert_eq!(recs.items[0].task_id, Some(t2));
+        assert_eq!(recs.items[0].hours, 0.0);
+        s.set_task_done(t2, false).unwrap();
+        let rid2 = s.complete_task(t2, "2026-12-26", true, "项目B", Some(2.5)).unwrap().unwrap();
+        assert_eq!(rid, rid2);
+        let recs = s.list_records("", 1, 10).unwrap();
+        assert_eq!(recs.total, 1);
+        assert_eq!((recs.items[0].date.as_str(), recs.items[0].project.as_str()), ("2026-12-26", "项目B"));
+        assert!((recs.items[0].hours - 2.5).abs() < 1e-9);
+        // 生成的记录可被区间已完成取到
+        let r = s.range_report("2026-12-26", "2026-12-26", "done", "").unwrap();
+        assert_eq!(r.done_count, 1);
+        assert!(s.complete_task(99999, "2026-12-25", true, "", Some(1.0)).is_err());
+        assert!(s.complete_task(t2, "2026-12-25", true, "", Some(-1.0)).is_err());
+    }
+
+    #[test]
+    fn migrate_old_schema_keeps_data() {
+        // 构造旧版表结构（无 done_at/task_id），打开后自动补列且数据不丢
+        let dir = std::env::temp_dir().join(format!("workbench-migrate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("old.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,
+                   notes TEXT NOT NULL DEFAULT '',priority INTEGER NOT NULL DEFAULT 1,
+                   done INTEGER NOT NULL DEFAULT 0,due_date TEXT,
+                   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+                 CREATE TABLE records(id INTEGER PRIMARY KEY AUTOINCREMENT,date TEXT NOT NULL,
+                   project TEXT NOT NULL DEFAULT '',hours REAL NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'done',content TEXT NOT NULL,
+                   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+                 INSERT INTO tasks(title,done,updated_at) VALUES('旧已完成',1,'2026-12-20 10:00:00');
+                 INSERT INTO tasks(title,done) VALUES('旧待办',0);
+                 INSERT INTO records(date,project,hours,status,content)
+                   VALUES('2026-12-20','项目A',2.0,'done','旧记录');",
+            ).unwrap();
+        }
+        let s = Store::open(&db).unwrap();
+        let done = s.list_tasks(Some(true), "", 1, 10).unwrap();
+        assert_eq!(done.total, 1);
+        assert_eq!(done.items[0].done_at.as_deref(), Some("2026-12-20 10:00:00")); // updated_at 回填
+        assert_eq!(s.list_tasks(Some(false), "", 1, 10).unwrap().total, 1);
+        let recs = s.list_records("", 1, 10).unwrap();
+        assert_eq!(recs.total, 1);
+        assert_eq!(recs.items[0].task_id, None);
+        // 迁移后完成转记录可用
+        let t = s.list_tasks(Some(false), "", 1, 10).unwrap().items[0].id;
+        assert!(s.complete_task(t, "2026-12-25", true, "项目A", Some(1.0)).unwrap().is_some());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

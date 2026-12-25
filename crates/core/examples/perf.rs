@@ -29,8 +29,8 @@ fn main() {
     println!("任务分页搜索: {:?} (命中 {})", t.elapsed(), p.total);
 
     let t = Instant::now();
-    let r = s.weekly_report("2026-12-25").unwrap();
-    println!("周报聚合(5000条): {:?} (总工时 {})", t.elapsed(), r.total_hours);
+    let r = s.range_report("2026-12-21", "2026-12-27", "all", "").unwrap();
+    println!("区间记录聚合(5000条): {:?} (总工时 {})", t.elapsed(), r.total_hours);
 
     let size = std::fs::metadata(&db).unwrap().len();
     println!("数据库文件大小: {} KiB", size / 1024);

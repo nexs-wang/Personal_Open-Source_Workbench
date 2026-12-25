@@ -3,7 +3,7 @@ name = "personal-workbench"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "个人工作台：任务、每日工作记录与周报（Tauri 2 轻量桌面端）"
+description = "个人工作台：任务、每日工作记录与日期区间汇总（Tauri 2 轻量桌面端）"
 
 [lib]
 name = "personal_workbench_lib"
