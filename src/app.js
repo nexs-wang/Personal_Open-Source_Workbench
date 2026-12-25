@@ -1,5 +1,5 @@
 "use strict";
-/* 个人工作台前端：原生 JS，零框架、零构建。无侧边导航：卡片点击进详情，底部栏进设置。 */
+/* 个人工作台前端：原生 JS，零框架、零构建。无侧边导航：卡片点击进详情，快捷操作进设置。 */
 
 const invoke = (cmd, args) => {
   if (!window.__TAURI__) return Promise.reject(new Error("浏览器预览模式"));
@@ -48,7 +48,6 @@ function showView(name) {
 }
 document.querySelectorAll("[data-back]").forEach((b) =>
   b.addEventListener("click", () => showView("home")));
-$("#settings-btn").addEventListener("click", () => showView("settings"));
 
 // ---------- 首页三栏卡片（参考图排版） ----------
 // 左：固定个人信息卡 + 快捷操作/常用工具/存储空间（同栏可拖）
