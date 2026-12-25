@@ -22,7 +22,7 @@ jobs:
     # macos-latest (arm64) pool is capacity-starved Dec 2026: jobs cancelled
     # without a runner. Intel pool picks up in seconds; build a universal
     # binary so the .app still runs natively on Apple Silicon and Intel.
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
