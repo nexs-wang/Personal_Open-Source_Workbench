@@ -27,16 +27,18 @@ ok("倒计时默认7天后", app.includes("addDays(today(),7)"));
 ok("日历统计后端", core.includes("calendar_stats") && app.includes("n-created"));
 ok("日历文字非白色", /\.cal-cell \{ color:#1c2739/.test(css));
 // 8 背景图插入/移除
-ok("背景图插入", html.includes('id="bg-file"') && app.includes("createImageBitmap") && app.includes("BG_MAX_EDGE = 1920"));
+ok("背景图插入", html.includes('id="bg-file"') && app.includes("createImageBitmap") && app.includes("BG_MAX_EDGE = 2560"));
 ok("背景图移除恢复默认", app.includes("bg-remove") && app.includes("已恢复默认背景"));
 ok("背景下卡片毛玻璃加深", css.includes("body.has-bg .card"));
 // 背景缩放数学
 const bgSrc = app.slice(app.indexOf("const BG_MAX_EDGE"), app.indexOf("async function handleBgFile"));
 const { BG_MAX_EDGE, BG_QUALITY, BG_MAX_DATAURL, bgScale } =
   new Function(bgSrc + "; return { BG_MAX_EDGE, BG_QUALITY, BG_MAX_DATAURL, bgScale };")();
-ok("背景最长边1920质量0.82", BG_MAX_EDGE === 1920 && BG_QUALITY === 0.82 && BG_MAX_DATAURL === 3500000);
-ok("背景缩放 4000x3000→1920", Math.round(4000*bgScale(4000,3000,BG_MAX_EDGE))===1920);
+ok("背景最长边2560质量0.92", BG_MAX_EDGE === 2560 && BG_QUALITY === 0.92 && BG_MAX_DATAURL === 4500000);
+ok("背景缩放 4000x3000→2560", Math.round(4000*bgScale(4000,3000,BG_MAX_EDGE))===2560);
 ok("背景小图不放大", bgScale(800,600,BG_MAX_EDGE)===1);
+ok("背景遮罩降到.18", app.includes("rgba(232,242,253,.18)") && !app.includes("rgba(232,242,253,.45)"));
+ok("背景超限自适应降质", app.includes("[BG_QUALITY, 0.88, 0.84, 0.8]") && app.includes("已自适应压缩"));
 // 9 快捷入口添加/打开
 ok("快捷入口添加软件", app.includes("list_installed_apps") && app.includes("add_shortcut"));
 ok("快捷入口点击打开", app.includes("open_shortcut"));
@@ -80,14 +82,14 @@ ok("背景EXIF方向解码", app.includes('imageOrientation: "from-image"'));
 ok("背景预览缩进居中", css.includes("object-fit:cover") && css.includes("margin:10px auto 0"));
 // 16 卡片透明度：全局+每卡，纯函数实测钳制/清洗
 const styleSrc = app.slice(app.indexOf("function clampOpacity"), app.indexOf("async function loadCardStyle"));
-const { clampOpacity, sanitizeCardStyle } = new Function(styleSrc + "; return { clampOpacity, sanitizeCardStyle };")();
-ok("透明度钳制下限40", clampOpacity(5, 85) === 40 && clampOpacity(40, 85) === 40);
+const { clampOpacity, blurForOpacity, sanitizeCardStyle } = new Function(styleSrc + "; return { clampOpacity, blurForOpacity, sanitizeCardStyle };")();
+ok("透明度钳制下限10", clampOpacity(5, 85) === 10 && clampOpacity(10, 85) === 10);
 ok("透明度钳制上限100", clampOpacity(150, 85) === 100);
 ok("透明度非法回默认", clampOpacity("x", 85) === 85);
 const cleaned = sanitizeCardStyle({ globalOpacity: 70, cards: {
   tasks: { opacity: 55, size: "l" }, bad: { opacity: 999, size: "xl" }, empty: {} } });
 ok("外观清洗全局", cleaned.globalOpacity === 70);
-ok("外观清洗每卡透明度与大小", cleaned.cards.tasks.opacity === 55 && cleaned.cards.tasks.size === "l");
+ok("外观清洗每卡且旧size忽略", cleaned.cards.tasks.opacity === 55 && !("size" in cleaned.cards.tasks));
 ok("外观清洗非法尺寸剔除/透明度钳制", cleaned.cards.bad.opacity === 100 && !("size" in cleaned.cards.bad));
 ok("外观空条目剔除", !("empty" in cleaned.cards));
 ok("全局透明度滑杆", html.includes('id="global-opacity"') && app.includes("applyGlobalOpacity"));
@@ -95,13 +97,14 @@ ok("每卡外观按钮", app.includes("data-appearance") && html.includes('id="a
 ok("编辑卡透明度滑杆", html.includes('id="card-opacity"') && app.includes("cardStyle.cards[\"custom-\" + styleCardId]"));
 ok("透明度只改底色alpha", css.includes("rgba(255,255,255,var(--card-alpha") && !/\.home-card \{[^}]*opacity:/.test(css));
 ok("外观持久化", app.includes('"card_style_v1"') && app.includes("saveCardStyle"));
-// 17 卡片大小三档：小号满栏宽紧凑版消除留白，中号常规，大号加高
-ok("大小选择存在", html.includes('id="card-size"') && html.includes('id="appearance-size"'));
-ok("size类应用存在", app.includes('"size-s"') && app.includes('"size-m"') && app.includes('"size-l"'));
-ok("小卡满宽无76%留白", css.includes(".home-card.size-s, .profile-card.size-s { width:100%") && !css.includes("width:76%"));
-ok("小卡紧凑间距", css.includes(".home-card.size-s .card-head { margin-bottom:8px; }"));
-ok("大卡加高大字", css.includes(".home-card.size-l, .profile-card.size-l { width:100%; padding:24px; min-height:230px;"));
-ok("透明度滑杆下限40", (html.match(/min="40"/g) || []).length >= 3);
+// 17 卡片大小功能已删除：无大小选择、无 size- 类应用/CSS，统一默认尺寸
+ok("大小选择已移除", !html.includes("card-size") && !html.includes("appearance-size") && !html.includes("卡片大小"));
+ok("size类应用已移除", !app.includes("size-s") && !app.includes("size-m") && !app.includes("size-l"));
+ok("size样式已移除", !css.includes(".size-s") && !css.includes(".size-m") && !css.includes(".size-l"));
+ok("透明度滑杆下限10", (html.match(/min="10"/g) || []).length >= 3);
+ok("透明度联动模糊", blurForOpacity(100) === 14 && blurForOpacity(10) === 1
+  && css.includes("blur(var(--card-blur,14px))") && app.includes("--card-blur"));
+ok("卡内表面随透明度", css.includes("calc(var(--card-alpha,.85)*.8)"));
 ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
 
 
@@ -232,5 +235,24 @@ ok("区间预设本周(周五)", JSON.stringify(rangePreset("week", "2026-12-25"
 ok("区间预设本周(周日)", JSON.stringify(rangePreset("week", "2026-12-27")) === JSON.stringify({ start: "2026-12-21", end: "2026-12-27" }));
 ok("区间预设本月", JSON.stringify(rangePreset("month", "2026-12-25")) === JSON.stringify({ start: "2026-12-01", end: "2026-12-31" }));
 ok("区间预设二月闰年", rangePreset("month", "2024-02-10").end === "2024-02-29");
+
+// 20 多城市天气：迁移/增删/去重/上限纯函数实测 + 设置入口
+const wSrc = app.slice(app.indexOf("const WEATHER_CITIES_MAX"), app.indexOf("let weatherCities"));
+const { sanitizeWeatherCities, addWeatherCity, removeWeatherCity } =
+  new Function(wSrc + "; return { sanitizeWeatherCities, addWeatherCity, removeWeatherCity };")();
+ok("旧单城市迁移为第一项", JSON.stringify(sanitizeWeatherCities(null, {name:"北京",lat:39.9042,lon:116.4074}))
+  === JSON.stringify([{name:"北京",lat:39.9042,lon:116.4074}]));
+ok("多城市清洗去重剔非法", sanitizeWeatherCities([
+  {name:"上海",lat:31.2304,lon:121.4737},{name:"上海",lat:31.2304,lon:121.4737},
+  {name:"坏",lat:999,lon:0},{name:"",lat:1,lon:1}]).length === 1);
+let wl = sanitizeWeatherCities(null, {name:"上海",lat:31.2304,lon:121.4737});
+wl = addWeatherCity(wl, {name:"北京",lat:39.9042,lon:116.4074}).list;
+ok("添加城市", wl.length === 2 && wl[1].name === "北京");
+ok("重复添加拒绝", addWeatherCity(wl, {name:"北京",lat:39.9042,lon:116.4074}).error !== "");
+ok("删除城市", removeWeatherCity(wl, 0).length === 1 && removeWeatherCity(wl, 0)[0].name === "北京");
+ok("删光不回退旧城市", sanitizeWeatherCities([]).length === 0);
+ok("多城市设置入口", html.includes('id="weather-city-list"') && html.includes('id="weather-search"')
+  && app.includes("weather_cities_v1") && app.includes("geocoding-api.open-meteo.com"));
+ok("天气卡多城市展示", app.includes("weather-cities") && app.includes("weather_cache_v2"));
 
 console.log(`\nselftest: ${n} passed`);

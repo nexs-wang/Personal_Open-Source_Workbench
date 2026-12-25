@@ -17,7 +17,7 @@
         <div class="home-col" id="col-left">
           <article class="card glass profile-card" id="card-profile" data-goto="profile"
                    tabindex="0" role="button" aria-label="个人信息，点击查看详情">
-            <button class="card-appearance profile-appearance" data-appearance="profile" title="卡片外观（透明度/大小）" aria-label="调整个人信息卡外观">🎨</button>
+            <button class="card-appearance profile-appearance" data-appearance="profile" title="卡片外观（透明度）" aria-label="调整个人信息卡外观">🎨</button>
             <span class="profile-arrow">›</span>
             <div class="avatar-wrap">
               <div class="avatar" id="home-avatar">?</div>
@@ -138,25 +138,28 @@
       <div class="page-head"><button class="ghost back-btn" data-back>← 返回首页</button><h1>设置</h1></div>
       <div class="card"><h2>数据</h2><p>数据库文件：<code id="db-path">…</code></p>
       <p class="sub">全部数据保存在本地 SQLite，无账号、无遥测、无后台守护、无开机自启。备份即拷贝该文件。</p></div>
-      <div class="card"><h2>天气位置</h2>
+      <div class="card"><h2>天气城市（可多个）</h2>
+      <ul class="list" id="weather-city-list"></ul>
       <form class="form" id="weather-form">
-        <input name="city" placeholder="城市名，如 上海" aria-label="城市名">
+        <input name="city" placeholder="城市名，如 上海" aria-label="城市名" required>
         <input name="lat" type="number" step="0.0001" placeholder="纬度" aria-label="纬度">
         <input name="lon" type="number" step="0.0001" placeholder="经度" aria-label="经度">
-        <button type="submit">保存</button>
+        <button type="button" class="ghost" id="weather-search">搜索城市</button>
+        <button type="submit">添加城市</button>
       </form>
-      <p class="sub">天气来自 Open-Meteo（免 key），首页天气卡点「刷新」才请求，默认不自动刷新，结果本地缓存。</p></div>
+      <ul class="list" id="weather-search-results"></ul>
+      <p class="sub">天气来自 Open-Meteo（免 key）：搜索城市时才请求地名接口，首页天气卡点「刷新」才请求预报，默认不自动刷新，结果本地缓存。第一个城市在天气卡大字显示，其余逐行列出。</p></div>
       <div class="card"><h2>背景图</h2>
-      <p class="sub">选择本地图片设为工作台背景（自动缩放至最长边 1920px 并压缩后存本地数据库，重启保留；卡片保持毛玻璃底，文字可读）。</p>
+      <p class="sub">选择本地图片设为工作台背景（自动缩放至最长边 2560px、高质量压缩后存本地数据库，重启保留；旧背景图需重新上传才会变清晰）。</p>
       <div class="toolbar"><label class="ghost" style="padding:7px 14px;border-radius:10px;cursor:pointer;background:rgba(219,234,254,.8);color:#2b4a7a">更换图片<input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp" hidden></label>
       <button type="button" class="ghost" id="bg-remove">移除背景图</button></div>
       <img id="bg-preview" alt="背景图预览">
       <p class="sub">首页右下角「🖼 换背景」也可直接更换。</p></div>
       <div class="card"><h2>卡片透明度</h2>
       <label class="range-row">全局默认透明度
-        <input type="range" id="global-opacity" min="40" max="100" step="1" value="85">
+        <input type="range" id="global-opacity" min="10" max="100" step="1" value="85">
         <span id="global-opacity-value">85%</span></label>
-      <p class="sub">只影响卡片底色，文字保持不透明。每张卡右上角 🎨 可单独调透明度和大小（小/中/大），单独设置优先于全局。</p></div>
+      <p class="sub">只影响卡片底色，文字保持不透明。每张卡右上角 🎨 可单独调透明度，单独设置优先于全局。数值越小卡片越透明、背景透出越明显。</p></div>
       <div class="card"><h2>说明</h2>
       <p class="sub">首页三栏卡片按住拖动可在同栏内调整顺序；软件在首页「快捷入口」添加/删除；个人信息点击左上角卡片编辑。</p></div>
     </section>
@@ -174,11 +177,8 @@
         <label>所在栏 <select name="col"><option value="left">左栏</option><option value="mid">中栏</option><option value="right">右栏</option></select></label>
         <div id="card-fields"></div>
         <label>卡片透明度 <span class="range-row">
-          <input type="range" name="opacity" id="card-opacity" min="40" max="100" step="1" value="85">
+          <input type="range" name="opacity" id="card-opacity" min="10" max="100" step="1" value="85">
           <span id="card-opacity-value">85%</span></span></label>
-        <label>卡片大小 <select name="size" id="card-size">
-          <option value="s">小</option><option value="m" selected>中</option><option value="l">大</option>
-        </select></label>
         <p class="sub" id="card-form-error"></p>
         <div class="toolbar" style="margin:0"><button type="submit" id="card-submit">创建</button>
         <button type="button" class="ghost" id="card-cancel">取消</button></div>
@@ -189,11 +189,8 @@
         <h2>卡片外观</h2>
         <label class="check-row"><input type="checkbox" id="appearance-follow"> 透明度跟随全局默认</label>
         <label>透明度 <span class="range-row">
-          <input type="range" id="appearance-opacity" min="40" max="100" step="1" value="85">
+          <input type="range" id="appearance-opacity" min="10" max="100" step="1" value="85">
           <span id="appearance-opacity-value">85%</span></span></label>
-        <label>大小 <select id="appearance-size">
-          <option value="s">小</option><option value="m">中</option><option value="l">大</option>
-        </select></label>
         <p class="sub">透明度只影响卡片底色，文字保持不透明。</p>
         <div class="toolbar" style="margin:0"><button type="submit">保存</button>
         <button type="button" class="ghost" id="appearance-cancel">取消</button></div>

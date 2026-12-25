@@ -70,13 +70,14 @@ const CARD_DEFS = {
 };
 let homeLayout = null;
 let customCards = [];
-// 卡片外观：全局默认透明度 + 每卡透明度/大小，存 settings.card_style_v1
-// 透明度只写 --card-alpha（底色 alpha），文字保持不透明
+// 卡片外观：全局默认透明度 + 每卡透明度，存 settings.card_style_v1（大小功能已删除，旧 size 忽略）
+// 透明度写 --card-alpha（底色 alpha）并联动 --card-blur：越透明模糊越弱，背景透出越明显；文字保持不透明
 let cardStyle = { globalOpacity: 85, cards: {} };
 function clampOpacity(v, fallback) {
   const n = Number(v);
-  return Number.isFinite(n) ? Math.min(100, Math.max(40, Math.round(n))) : fallback;
+  return Number.isFinite(n) ? Math.min(100, Math.max(10, Math.round(n))) : fallback;
 }
+function blurForOpacity(opacity) { return Math.round(clampOpacity(opacity, 85) / 100 * 14); }
 function sanitizeCardStyle(raw) {
   const out = { globalOpacity: 85, cards: {} };
   if (!raw || typeof raw !== "object") return out;
@@ -85,7 +86,6 @@ function sanitizeCardStyle(raw) {
     if (!st || typeof st !== "object") continue;
     const entry = {};
     if (st.opacity != null) entry.opacity = clampOpacity(st.opacity, out.globalOpacity);
-    if (["s", "m", "l"].includes(st.size)) entry.size = st.size;
     if (Object.keys(entry).length) out.cards[id] = entry;
   }
   return out;
@@ -101,14 +101,18 @@ async function saveCardStyle() {
 }
 function applyGlobalOpacity() {
   document.documentElement.style.setProperty("--card-alpha", cardStyle.globalOpacity / 100);
+  document.documentElement.style.setProperty("--card-blur", blurForOpacity(cardStyle.globalOpacity) + "px");
 }
 function applyCardStyle(el, id) {
   if (!el) return;
   const st = cardStyle.cards[id] || {};
-  el.classList.remove("size-s", "size-m", "size-l");
-  el.classList.add("size-" + (st.size || "m"));
-  if (st.opacity != null) el.style.setProperty("--card-alpha", st.opacity / 100);
-  else el.style.removeProperty("--card-alpha");
+  if (st.opacity != null) {
+    el.style.setProperty("--card-alpha", st.opacity / 100);
+    el.style.setProperty("--card-blur", blurForOpacity(st.opacity) + "px");
+  } else {
+    el.style.removeProperty("--card-alpha");
+    el.style.removeProperty("--card-blur");
+  }
 }
 function cardElById(id) {
   return id === "profile" ? $("#card-profile")
@@ -174,11 +178,11 @@ function homeCardEl(id) {
   el.dataset.cardId = id;
   el.tabIndex = 0;
   if (id === "weather") {
-    el.innerHTML = `<button class="card-appearance weather-appearance" data-appearance="weather" title="卡片外观（透明度/大小）" aria-label="调整日期天气卡外观">🎨</button><div class="weather-inner card-body"></div>`;
+    el.innerHTML = `<button class="card-appearance weather-appearance" data-appearance="weather" title="卡片外观（透明度）" aria-label="调整日期天气卡外观">🎨</button><div class="weather-inner card-body"></div>`;
   } else {
     el.innerHTML = `<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${def.title}</h2>
       ${def.goto || id === "recent" ? `<button class="more-link" data-more="${id}">更多 ›</button>` : ""}
-      <button class="card-appearance" data-appearance="${id}" title="卡片外观（透明度/大小）" aria-label="调整${esc(def.title)}卡外观">🎨</button>
+      <button class="card-appearance" data-appearance="${id}" title="卡片外观（透明度）" aria-label="调整${esc(def.title)}卡外观">🎨</button>
       ${custom ? `<button class="card-edit" data-edit-card="${custom.id}" title="编辑卡片" aria-label="编辑${esc(custom.title)}">✎</button><button class="card-del" data-del-card="${custom.id}" title="删除卡片" aria-label="删除${esc(custom.title)}卡片">×</button>` : ""}
       <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+↑/↓）"
         aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
@@ -851,7 +855,7 @@ function refreshCardFields() {
 let editingCardId = null;
 $("#create-card-btn").addEventListener("click", () => {
   editingCardId = null; $("#card-form").reset(); $("#card-kind").disabled = false;
-  $("#card-opacity").value = cardStyle.globalOpacity; $("#card-size").value = "m";
+  $("#card-opacity").value = cardStyle.globalOpacity;
   $("#card-opacity-value").textContent = cardStyle.globalOpacity + "%";
   document.querySelector("#card-dialog h2").textContent = "创建卡片";
   $("#card-submit").textContent = "创建";
@@ -881,7 +885,6 @@ function openEditCard(c) {
   const st = cardStyle.cards["custom-" + c.id] || {};
   $("#card-opacity").value = st.opacity ?? cardStyle.globalOpacity;
   $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
-  $("#card-size").value = st.size || "m";
   $("#card-dialog").showModal();
 }
 $("#card-kind").addEventListener("change", refreshCardFields);
@@ -928,7 +931,6 @@ $("#card-form").addEventListener("submit", (e) => {
       }
       cardStyle.cards["custom-" + styleCardId] = {
         opacity: clampOpacity(fd.get("opacity"), cardStyle.globalOpacity),
-        size: ["s", "m", "l"].includes(fd.get("size")) ? fd.get("size") : "m",
       };
       await saveCardStyle();
     } catch (err) { $("#card-form-error").textContent = String(err); return; }
@@ -939,7 +941,7 @@ $("#card-form").addEventListener("submit", (e) => {
 
 
 
-// ---------- 卡片外观弹窗（透明度/大小，内置卡+自定义卡+个人信息卡） ----------
+// ---------- 卡片外观弹窗（透明度，内置卡+自定义卡+个人信息卡） ----------
 let appearanceCardId = null;
 function syncAppearanceLabels() {
   $("#appearance-opacity-value").textContent = $("#appearance-opacity").value + "%";
@@ -948,21 +950,23 @@ function syncAppearanceLabels() {
 function previewAppearance() {
   const el = cardElById(appearanceCardId);
   if (!el) return;
-  el.classList.remove("size-s", "size-m", "size-l");
-  el.classList.add("size-" + $("#appearance-size").value);
-  if ($("#appearance-follow").checked) el.style.removeProperty("--card-alpha");
-  else el.style.setProperty("--card-alpha", Number($("#appearance-opacity").value) / 100);
+  if ($("#appearance-follow").checked) {
+    el.style.removeProperty("--card-alpha"); el.style.removeProperty("--card-blur");
+  } else {
+    const op = Number($("#appearance-opacity").value);
+    el.style.setProperty("--card-alpha", op / 100);
+    el.style.setProperty("--card-blur", blurForOpacity(op) + "px");
+  }
 }
 function openAppearance(id) {
   appearanceCardId = id;
   const st = cardStyle.cards[id] || {};
   $("#appearance-follow").checked = st.opacity == null;
   $("#appearance-opacity").value = st.opacity ?? cardStyle.globalOpacity;
-  $("#appearance-size").value = st.size || "m";
   syncAppearanceLabels();
   $("#appearance-dialog").showModal();
 }
-for (const id of ["appearance-opacity", "appearance-size", "appearance-follow"])
+for (const id of ["appearance-opacity", "appearance-follow"])
   $("#" + id)?.addEventListener("input", () => { syncAppearanceLabels(); previewAppearance(); });
 $("#appearance-cancel")?.addEventListener("click", () => {
   applyCardStyle(cardElById(appearanceCardId), appearanceCardId); // 撤销预览
@@ -971,7 +975,7 @@ $("#appearance-cancel")?.addEventListener("click", () => {
 $("#appearance-form")?.addEventListener("submit", (e) => {
   e.preventDefault();
   const id = appearanceCardId;
-  const entry = { size: $("#appearance-size").value };
+  const entry = {};
   if (!$("#appearance-follow").checked)
     entry.opacity = clampOpacity($("#appearance-opacity").value, cardStyle.globalOpacity);
   cardStyle.cards[id] = entry;
@@ -1088,46 +1092,134 @@ const WEATHER_DESC = (code) =>
   code === 45 || code === 48 ? ["🌫️", "雾"] : code >= 51 && code <= 57 ? ["🌦️", "毛毛雨"] :
   code >= 61 && code <= 67 ? ["🌧️", "雨"] : code >= 71 && code <= 77 ? ["🌨️", "雪"] :
   code >= 80 && code <= 82 ? ["🌦️", "阵雨"] : code >= 85 ? ["⛈️", "雷阵雨"] : ["🌡️", "未知"];
+// 多城市天气：settings.weather_cities_v1 存 [{name,lat,lon}]；旧单城市 weather_city/lat/lon
+// 在新键不存在时迁移为列表第一项（新键存在哪怕为空数组也不再迁移，用户删光就是删光）。
+const WEATHER_CITIES_MAX = 8;
+function sanitizeWeatherCity(c) {
+  if (!c || typeof c !== "object") return null;
+  const name = String(c.name || "").trim().slice(0, 40);
+  const lat = Number(c.lat), lon = Number(c.lon);
+  if (!name || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { name, lat: Math.round(lat * 10000) / 10000, lon: Math.round(lon * 10000) / 10000 };
+}
+function sanitizeWeatherCities(raw, legacy) {
+  const src = Array.isArray(raw) ? raw : (legacy ? [legacy] : []);
+  const out = [], seen = new Set();
+  for (const c of src) {
+    const v = sanitizeWeatherCity(c);
+    if (!v) continue;
+    const key = `${v.name}|${v.lat}|${v.lon}`;
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(v);
+    if (out.length >= WEATHER_CITIES_MAX) break;
+  }
+  return out;
+}
+function addWeatherCity(list, city) {
+  const v = sanitizeWeatherCity(city);
+  if (!v) return { list, error: "城市名和经纬度不合法" };
+  if (list.some((c) => c.name === v.name && c.lat === v.lat && c.lon === v.lon))
+    return { list, error: "该城市已在列表中" };
+  if (list.length >= WEATHER_CITIES_MAX) return { list, error: `最多 ${WEATHER_CITIES_MAX} 个城市` };
+  return { list: [...list, v], error: "" };
+}
+function removeWeatherCity(list, index) {
+  return list.filter((_, i) => i !== index);
+}
+let weatherCities = null;
+async function loadWeatherCities() {
+  let raw = null;
+  try { raw = await invoke("get_setting", { key: "weather_cities_v1" }); } catch (_) {}
+  if (raw != null) {
+    try { weatherCities = sanitizeWeatherCities(JSON.parse(raw)); }
+    catch (_) { weatherCities = []; }
+    return weatherCities;
+  }
+  let legacy = { name: "上海", lat: 31.2304, lon: 121.4737 };
+  try {
+    legacy = { name: (await invoke("get_setting", { key: "weather_city" })) || "上海",
+      lat: parseFloat(await invoke("get_setting", { key: "weather_lat" })) || 31.2304,
+      lon: parseFloat(await invoke("get_setting", { key: "weather_lon" })) || 121.4737 };
+  } catch (_) {}
+  weatherCities = sanitizeWeatherCities(null, legacy);
+  await saveWeatherCities(); // 迁移落盘，旧键保留兼容
+  return weatherCities;
+}
+async function saveWeatherCities() {
+  try {
+    await invoke("set_setting", { key: "weather_cities_v1", value: JSON.stringify(weatherCities) });
+    const first = weatherCities[0]; // 同步旧单城市键，降级旧版不丢
+    if (first) {
+      await invoke("set_setting", { key: "weather_city", value: first.name });
+      await invoke("set_setting", { key: "weather_lat", value: String(first.lat) });
+      await invoke("set_setting", { key: "weather_lon", value: String(first.lon) });
+    }
+  } catch (_) {}
+}
+async function loadWeatherCache() {
+  try {
+    const v2 = JSON.parse(await invoke("get_setting", { key: "weather_cache_v2" }) || "null");
+    if (v2 && Array.isArray(v2.items)) return v2;
+    const old = JSON.parse(await invoke("get_setting", { key: "weather_cache" }) || "null");
+    if (old && typeof old.temp === "number" && weatherCities?.[0])
+      return { at: old.at || "", items: [{ name: weatherCities[0].name, temp: old.temp, code: old.code }] };
+  } catch (_) {}
+  return null;
+}
 async function renderWeatherCard() {
   const body = cardBody("weather");
   if (!body) return;
   const now = new Date();
   const week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][now.getDay()];
-  let cache = null, city = "上海";
-  try {
-    cache = JSON.parse(await invoke("get_setting", { key: "weather_cache" }) || "null");
-    city = (await invoke("get_setting", { key: "weather_city" })) || "上海";
-  } catch (_) {}
-  const w = cache && typeof cache.temp === "number" ? cache : null;
+  await loadWeatherCities();
+  const cache = await loadWeatherCache();
+  const byName = new Map((cache?.items || []).map((i) => [i.name, i]));
+  const first = weatherCities[0];
+  const w = first ? byName.get(first.name) : null;
   const [icon, desc] = w ? WEATHER_DESC(w.code) : ["🌡️", "未获取"];
+  const rest = weatherCities.slice(1).map((c) => {
+    const i = byName.get(c.name);
+    const [ic, ds] = i ? WEATHER_DESC(i.code) : ["🌡️", "未获取"];
+    return `<li><span>${ic}</span><span class="wc-name">${esc(c.name)}</span>
+      <span class="sub">${ds}</span><span class="wc-temp">${i ? Math.round(i.temp) + "°C" : "--°C"}</span></li>`;
+  }).join("");
   body.innerHTML = `
     <div class="weather-date">${now.getMonth() + 1}月${now.getDate()}日</div>
     <div class="weather-sub">${week} · ${lunarText(now)}</div>
     <div class="weather-now">
       <span class="weather-icon">${icon}</span>
       <span><span class="weather-temp">${w ? Math.round(w.temp) + "°C" : "--°C"}</span>
-      <div class="weather-desc">${esc(city)} · ${desc}${w ? ` · ${relTime(w.at)}更新` : "，点刷新获取"}</div></span>
+      <div class="weather-desc">${first ? esc(first.name) : "未设置城市"} · ${desc}${cache?.at ? ` · ${relTime(cache.at)}更新` : "，点刷新获取"}</div></span>
     </div>
+    ${rest ? `<ul class="weather-cities">${rest}</ul>` : ""}
     <button class="weather-refresh" id="weather-refresh">↻ 刷新天气</button>`;
   $("#weather-refresh").addEventListener("click", () => guard(refreshWeather));
 }
 async function refreshWeather() {
-  let lat = 31.2304, lon = 121.4737, city = "上海";
-  try {
-    lat = parseFloat(await invoke("get_setting", { key: "weather_lat" })) || lat;
-    lon = parseFloat(await invoke("get_setting", { key: "weather_lon" })) || lon;
-    city = (await invoke("get_setting", { key: "weather_city" })) || city;
-  } catch (_) {}
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code`;
-  let data = null;
-  for (let i = 0; i < 2 && !data; i++) { // 有限重试 1 次
-    try { const r = await fetch(url); if (r.ok) data = await r.json(); } catch (_) {}
-  }
-  if (!data?.current) { toast("天气获取失败，稍后再试"); return; }
-  const cache = { temp: data.current.temperature_2m, code: data.current.weather_code,
-    at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00" };
-  try { await invoke("set_setting", { key: "weather_cache", value: JSON.stringify(cache) }); } catch (_) {}
-  toast(`${city} ${Math.round(cache.temp)}°C`);
+  await loadWeatherCities();
+  if (!weatherCities.length) { toast("先在设置里添加天气城市"); return; }
+  const old = await loadWeatherCache();
+  const oldByName = new Map((old?.items || []).map((i) => [i.name, i]));
+  let okCount = 0;
+  const items = await Promise.all(weatherCities.map(async (c) => {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&current=temperature_2m,weather_code`;
+    for (let i = 0; i < 2; i++) { // 每城有限重试 1 次，单城失败保留旧缓存不拖垮全卡
+      try {
+        const r = await fetch(url);
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.current) { okCount++; return { name: c.name, temp: d.current.temperature_2m, code: d.current.weather_code }; }
+        }
+      } catch (_) {}
+    }
+    return oldByName.get(c.name) || { name: c.name, temp: null, code: -1 };
+  }));
+  if (!okCount) { toast("天气获取失败，稍后再试"); return; }
+  const cache = { at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00",
+    items: items.filter((i) => typeof i.temp === "number") };
+  try { await invoke("set_setting", { key: "weather_cache_v2", value: JSON.stringify(cache) }); } catch (_) {}
+  toast(`已更新 ${okCount}/${weatherCities.length} 个城市天气`);
   renderWeatherCard();
 }
 
@@ -1348,13 +1440,25 @@ $("#range-export").addEventListener("click", () => guard(async () => {
 loaders.range = loadRange;
 
 // ---------- 设置 ----------
+function renderWeatherCityList() {
+  const ul = $("#weather-city-list");
+  if (!ul) return;
+  ul.innerHTML = (weatherCities || []).map((c, i) => `<li>
+    <span class="grow">${esc(c.name)}</span>
+    <span class="sub">${c.lat}, ${c.lon}${i === 0 ? " · 主城市" : ""}</span>
+    <button type="button" class="ghost" data-weather-del="${i}" aria-label="删除${esc(c.name)}">删除</button></li>`).join("")
+    || '<li class="empty">还没有城市，在下面添加</li>';
+  ul.querySelectorAll("[data-weather-del]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      weatherCities = removeWeatherCity(weatherCities, Number(b.dataset.weatherDel));
+      await saveWeatherCities(); renderWeatherCityList(); toast("城市已删除，回首页点刷新");
+    })));
+}
 async function loadSettings() {
   try {
     $("#db-path").textContent = await invoke("db_path");
-    const f = $("#weather-form");
-    f.elements.city.value = (await invoke("get_setting", { key: "weather_city" })) || "上海";
-    f.elements.lat.value = (await invoke("get_setting", { key: "weather_lat" })) || "31.2304";
-    f.elements.lon.value = (await invoke("get_setting", { key: "weather_lon" })) || "121.4737";
+    await loadWeatherCities();
+    renderWeatherCityList();
     await loadCardStyle();
     $("#global-opacity").value = cardStyle.globalOpacity;
     $("#global-opacity-value").textContent = cardStyle.globalOpacity + "%";
@@ -1364,12 +1468,38 @@ $("#weather-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
   guard(async () => {
-    await invoke("set_setting", { key: "weather_city", value: fd.get("city") || "上海" });
-    await invoke("set_setting", { key: "weather_lat", value: String(fd.get("lat") || "31.2304") });
-    await invoke("set_setting", { key: "weather_lon", value: String(fd.get("lon") || "121.4737") });
-    toast("天气位置已保存，回首页点刷新");
+    await loadWeatherCities();
+    const r = addWeatherCity(weatherCities,
+      { name: fd.get("city"), lat: Number(fd.get("lat")), lon: Number(fd.get("lon")) });
+    if (r.error) { toast(r.error); return; }
+    weatherCities = r.list;
+    await saveWeatherCities(); renderWeatherCityList();
+    e.target.reset(); $("#weather-search-results").innerHTML = "";
+    toast("城市已添加，回首页点刷新");
   });
 });
+$("#weather-search")?.addEventListener("click", () => guard(async () => {
+  const name = $("#weather-form").elements.city.value.trim();
+  if (!name) { toast("先填城市名再搜索"); return; }
+  // 只在用户点搜索时请求 Open-Meteo 地名接口，不自动请求
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=zh&format=json`;
+  let data = null;
+  try { const r = await fetch(url); if (r.ok) data = await r.json(); } catch (_) {}
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const ul = $("#weather-search-results");
+  ul.innerHTML = results.map((r, i) => `<li>
+    <span class="grow">${esc(r.name)}${r.admin1 ? " · " + esc(r.admin1) : ""}${r.country ? " · " + esc(r.country) : ""}</span>
+    <span class="sub">${r.latitude}, ${r.longitude}</span>
+    <button type="button" class="ghost" data-weather-pick="${i}">填入</button></li>`).join("")
+    || '<li class="empty">没搜到，可手动填经纬度添加</li>';
+  ul.querySelectorAll("[data-weather-pick]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const r = results[Number(b.dataset.weatherPick)];
+      const f = $("#weather-form");
+      f.elements.city.value = r.name; f.elements.lat.value = r.latitude; f.elements.lon.value = r.longitude;
+      toast("已填入，点添加城市保存");
+    }));
+}));
 loaders.settings = loadSettings;
 $("#global-opacity")?.addEventListener("input", (e) => {
   cardStyle.globalOpacity = clampOpacity(e.target.value, 85);
@@ -1391,7 +1521,7 @@ function applyBackground(dataUrl) {
     // 不用 background 简写：WKWebView 对多层简写里 position/size/attachment 的解析不可靠，
     // 曾导致背景图不缩放不居中。逐项设置，cover 按比例铺满裁切、center 居中，窗口缩放自动适配。
     body.style.backgroundImage =
-      `linear-gradient(rgba(232,242,253,.45),rgba(232,242,253,.45)), url("${dataUrl}")`;
+      `linear-gradient(rgba(232,242,253,.18),rgba(232,242,253,.18)), url("${dataUrl}")`;
     body.style.backgroundSize = "cover, cover";
     body.style.backgroundPosition = "center center, center center";
     body.style.backgroundRepeat = "no-repeat, no-repeat";
@@ -1407,9 +1537,9 @@ function applyBackground(dataUrl) {
 async function loadBackground() {
   try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
 }
-const BG_MAX_EDGE = 1920; // 最长边上限
-const BG_QUALITY = 0.82; // JPEG 质量
-const BG_MAX_DATAURL = 3_500_000; // settings 存储上限约 3.5M 字符
+const BG_MAX_EDGE = 2560; // 最长边上限，提高清晰度（旧 1920）
+const BG_QUALITY = 0.92; // JPEG 质量（旧 0.82）
+const BG_MAX_DATAURL = 4_500_000; // settings 存储上限约 4.5M 字符，超限自适应降质/缩放
 function bgScale(w, h, edge) { return Math.min(1, edge / Math.max(w, h)); }
 async function handleBgFile(file) {
   if (!file) return;
@@ -1418,16 +1548,24 @@ async function handleBgFile(file) {
   let bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
   catch (_) { bmp = await createImageBitmap(file); }
-  const scale = bgScale(bmp.width, bmp.height, BG_MAX_EDGE);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  const dataUrl = canvas.toDataURL("image/jpeg", BG_QUALITY);
+  // 优先 2560/0.92 保清晰；超存储上限才逐级降质、再降边长，并明确告知
+  let dataUrl = "", reduced = false;
+  for (const edge of [BG_MAX_EDGE, 2240, 1920]) {
+    const scale = bgScale(bmp.width, bmp.height, edge);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    for (const q of [BG_QUALITY, 0.88, 0.84, 0.8]) {
+      dataUrl = canvas.toDataURL("image/jpeg", q);
+      if (dataUrl.length <= BG_MAX_DATAURL) { reduced = edge !== BG_MAX_EDGE || q !== BG_QUALITY; break; }
+    }
+    if (dataUrl.length <= BG_MAX_DATAURL) break;
+  }
   if (dataUrl.length > BG_MAX_DATAURL) { toast("压缩后仍过大，换一张图试试"); return; }
   await invoke("set_setting", { key: "bg_image", value: dataUrl });
   applyBackground(dataUrl); // 直接替换旧图并预览
-  toast("背景图已更换");
+  toast(reduced ? "背景图已更换（图片较大，已自适应压缩）" : "背景图已更换");
 }
 for (const id of ["bg-file", "bg-file-home"])
   $("#" + id)?.addEventListener("change", (e) => guard(async () => {

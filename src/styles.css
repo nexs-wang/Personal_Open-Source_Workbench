@@ -20,8 +20,8 @@ h2 { font-size: 15px; margin: 0 0 10px; }
 .grow { flex: 1; }
 .card {
   background: rgba(255,255,255,var(--card-alpha,.85));
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255,255,255,.9); border-radius: 20px;
+  backdrop-filter: blur(var(--card-blur,14px)); -webkit-backdrop-filter: blur(var(--card-blur,14px));
+  border: 1px solid rgba(255,255,255,calc(var(--card-alpha,.85)*.9)); border-radius: 20px;
   padding: 18px; margin-bottom: 16px;
   box-shadow: 0 8px 28px rgba(59,110,180,.13);
 }
@@ -124,7 +124,7 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .tile {
   display: flex; flex-direction: column; align-items: center; gap: 7px;
   padding: 14px 4px 11px; border-radius: 16px; color: #24344d; font-size: 13px;
-  background: rgba(239,246,255,.9); border: 1px solid rgba(191,219,254,.65);
+  background: rgba(239,246,255,calc(var(--card-alpha,.85)*.8)); border: 1px solid rgba(191,219,254,.65);
 }
 .tile:hover { background: #dbeafe; }
 .tile .tile-icon {
@@ -223,6 +223,10 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .weather-icon { font-size: 40px; line-height: 1; }
 .weather-temp { font-size: 30px; font-weight: 800; }
 .weather-desc { color: #33506f; font-size: 13px; }
+.weather-cities { list-style:none; margin:12px 0 0; padding:0; position:relative; z-index:1; }
+.weather-cities li { display:flex; align-items:center; gap:8px; padding:6px 2px; border-top:1px solid rgba(255,255,255,.45); font-size:13px; }
+.weather-cities .wc-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.weather-cities .wc-temp { font-weight:700; }
 .weather-refresh { margin-top: 14px; background: rgba(255,255,255,.75); color: #2b4a7a; }
 .weather-refresh:hover { background: #fff; }
 
@@ -236,7 +240,7 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .app-path { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .create-card-btn { width:100%; padding:12px; border:1.5px dashed rgba(59,130,246,.55); border-radius:16px;
-  background:rgba(255,255,255,.55); color:#2563eb; font-size:14px; cursor:pointer; }
+  background:rgba(255,255,255,calc(var(--card-alpha,.85)*.6)); color:#2563eb; font-size:14px; cursor:pointer; }
 .create-card-btn:hover { background:rgba(219,234,254,.8); }
 .card-del { border:0; background:transparent; color:#94a3b8; font-size:16px; cursor:pointer; padding:2px 4px; }
 .card-del:hover { color:#dc2626; }
@@ -252,7 +256,7 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 /* URL 多链接列表：一行一条，名称为主、域名为辅，hover 显示行内操作 */
 .link-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
 .link-row { display:flex; align-items:stretch; gap:2px; border-radius:12px;
-  background:rgba(239,246,255,.9); border:1px solid rgba(191,219,254,.55); }
+  background:rgba(239,246,255,calc(var(--card-alpha,.85)*.75)); border:1px solid rgba(191,219,254,.55); }
 .link-row:hover, .link-row:focus-within { background:rgba(219,234,254,.9); border-color:rgba(147,197,253,.9); }
 .link-main { flex:1; min-width:0; display:flex; align-items:center; gap:10px; text-align:left;
   background:none; color:#1c2739; padding:9px 6px 9px 10px; border-radius:12px; cursor:pointer; }
@@ -293,7 +297,7 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .cal-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
 .cal-week, .cal-grid { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; }
 .cal-week span { text-align:center; font-size:11px; color:#64748b; padding:2px 0; }
-.cal-cell { color:#1c2739; border:1px solid rgba(147,197,253,.35); background:rgba(255,255,255,.55);
+.cal-cell { color:#1c2739; border:1px solid rgba(147,197,253,.35); background:rgba(255,255,255,calc(var(--card-alpha,.85)*.6));
   border-radius:10px; min-height:44px; padding:4px 2px; cursor:pointer; display:flex;
   flex-direction:column; align-items:center; gap:2px; font:inherit; }
 .cal-cell:hover { background:rgba(219,234,254,.85); color:#1c2739; }
@@ -312,24 +316,7 @@ body.has-bg .home-card:not(.weather-card) { background:rgba(255,255,255,var(--ca
 #bg-preview { max-width:100%; max-height:220px; object-fit:cover; object-position:center;
   border-radius:12px; margin:10px auto 0; display:none; }
 
-/* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档均占满栏宽，
-   小号为紧凑版（内边距/字号减小、高度收紧），同列卡片自动跟随上移不留空白。 */
-.home-card.size-s, .profile-card.size-s { width:100%; padding:12px 14px; font-size:12.5px; margin-bottom:12px; }
-.profile-card.size-s { padding:16px 12px 28px; }
-.home-card.size-s .card-head { margin-bottom:8px; }
-.home-card.size-s .card-head h2 { font-size:14px; }
-.home-card.size-m, .profile-card.size-m { width:100%; }
-.home-card.size-l, .profile-card.size-l { width:100%; padding:24px; min-height:230px; font-size:15.5px; }
-.home-card.size-l .countdown-num { font-size:58px; }
-.home-card.size-l .clock-time { font-size:46px; }
-.home-card.size-s .countdown-num { font-size:32px; }
-.home-card.size-s .clock-time { font-size:27px; }
-.profile-card.size-s .avatar-wrap, .profile-card.size-s .avatar { width:64px; height:64px; }
-.profile-card.size-l .avatar-wrap, .profile-card.size-l .avatar { width:120px; height:120px; }
-.home-card.size-s .link-row .link-main { padding:6px 6px 6px 8px; }
-.home-card.size-s .link-favicon { width:24px; height:24px; }
-.home-card.size-s .link-name { font-size:12.5px; }
-.home-card.size-l .link-name { font-size:15px; }
+/* 卡片外观：透明度改底色 alpha 并联动模糊，文字不透明；卡片统一默认尺寸（大小功能已删除）。 */
 .card-appearance { border:0; background:transparent; color:#94a3b8; font-size:13px; cursor:pointer; padding:2px 4px; }
 .card-appearance:hover { color:#2563eb; background:rgba(219,234,254,.8); border-radius:8px; }
 .profile-appearance { position:absolute; top:10px; left:12px; z-index:2; }
