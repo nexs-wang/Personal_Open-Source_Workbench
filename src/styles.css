@@ -11,14 +11,7 @@ body {
   background-attachment: fixed;
 }
 #app { display: flex; flex-direction: column; min-height: 100vh; }
-#main { flex: 1; padding: 18px 20px 72px; overflow-y: auto; max-height: 100vh; }
-#bottom-bar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 9;
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 20px; background: rgba(255,255,255,.72);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  border-top: 1px solid rgba(147,197,253,.5);
-}
+#main { flex: 1; padding: 18px 20px; overflow-y: auto; max-height: 100vh; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .page-head h1 { margin: 0; }
 h1 { font-size: 20px; margin: 0 0 16px; }
