@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use workbench_core::{HomeData, Page, Profile, Shortcut, CustomCard, Store, Task, WeeklyReport, WorkRecord};
+use workbench_core::{HomeData, Page, Profile, Shortcut, CustomCard, DayTaskStat, Store, Task, WeeklyReport, WorkRecord};
 
 struct AppState {
     store: Store,
@@ -268,6 +268,16 @@ fn open_folder(path: String) -> CmdResult<()> {
     open_external(path.trim())
 }
 
+
+#[tauri::command]
+fn calendar_stats(state: State<AppState>, year: i64, month: u32) -> CmdResult<Vec<DayTaskStat>> {
+    state.store.calendar_stats(year, month)
+}
+#[tauri::command]
+fn tasks_on_date(state: State<AppState>, date: String) -> CmdResult<Vec<Task>> {
+    state.store.tasks_on_date(&date)
+}
+
 /// 本地数据库真实占用字节数（主文件 + WAL + SHM）
 #[tauri::command]
 fn db_size(state: State<AppState>) -> u64 {
@@ -320,7 +330,9 @@ pub fn run() {
             delete_custom_card,
             set_custom_card_col,
             open_url,
-            open_folder
+            open_folder,
+            calendar_stats,
+            tasks_on_date
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
