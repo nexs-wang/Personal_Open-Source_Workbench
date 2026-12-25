@@ -158,6 +158,9 @@ pub struct CustomCard {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DayTaskStat { pub date:String, pub created:i64, pub completed:i64, pub pending:i64 }
+
+#[derive(Debug, Clone, Serialize)]
 pub struct WeeklyReport {
     pub monday: String,
     pub sunday: String,
@@ -629,6 +632,32 @@ impl Store {
         Ok(())
     }
 
+
+    /// 日历月统计：created=当天创建数，completed=当天完成数(updated_at)，pending=当天创建且未完成数
+    pub fn calendar_stats(&self, year:i64, month:u32) -> Result<Vec<DayTaskStat>> {
+        if !(1..=12).contains(&month) { return Err("月份不合法".into()); }
+        let prefix = format!("{year:04}-{month:02}");
+        let conn=self.lock();
+        let mut stmt=conn.prepare(
+          "SELECT d, SUM(created), SUM(completed), SUM(pending) FROM (
+             SELECT substr(created_at,1,10) d, 1 created, 0 completed, CASE WHEN done=0 THEN 1 ELSE 0 END pending FROM tasks
+             UNION ALL
+             SELECT substr(updated_at,1,10) d, 0, 1, 0 FROM tasks WHERE done=1
+           ) WHERE substr(d,1,7)=?1 GROUP BY d ORDER BY d").map_err(db_err)?;
+        let rows=stmt.query_map(params![prefix],|r|Ok(DayTaskStat{date:r.get(0)?,created:r.get(1)?,completed:r.get(2)?,pending:r.get(3)?})).map_err(db_err)?;
+        rows.collect::<std::result::Result<_,_>>().map_err(db_err)
+    }
+    pub fn tasks_on_date(&self, date:&str) -> Result<Vec<Task>> {
+        parse_date(date)?;
+        let conn=self.lock();
+        let mut stmt=conn.prepare(
+          "SELECT id,title,notes,priority,done,due_date,created_at,updated_at FROM tasks
+           WHERE substr(created_at,1,10)=?1 OR due_date=?1 OR (done=1 AND substr(updated_at,1,10)=?1)
+           ORDER BY done ASC, id DESC LIMIT 100").map_err(db_err)?;
+        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,created_at:r.get(6)?,updated_at:r.get(7)?})).map_err(db_err)?;
+        rows.collect::<std::result::Result<_,_>>().map_err(db_err)
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock();
         let mut stmt = conn.prepare("SELECT value FROM settings WHERE key=?1").map_err(db_err)?;
@@ -783,6 +812,21 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn calendar_stats_counts() {
+        let s=Store::open_memory().unwrap();
+        let a=s.add_task("a","",1,None).unwrap();
+        s.add_task("b","",1,None).unwrap();
+        s.set_task_done(a,true).unwrap();
+        let now=s.list_tasks(None,"",1,10).unwrap().items[0].created_at.clone();
+        let (y,m)=(now[0..4].parse::<i64>().unwrap(), now[5..7].parse::<u32>().unwrap());
+        let stats=s.calendar_stats(y,m).unwrap();
+        let today=&stats[stats.len()-1];
+        assert_eq!((today.created,today.completed,today.pending),(2,1,1));
+        assert_eq!(s.tasks_on_date(&now[0..10]).unwrap().len(),2);
+        assert!(s.calendar_stats(y,13).is_err());
+    }
     #[test]
     fn custom_cards_crud_and_validation() {
         let s = Store::open_memory().unwrap();
