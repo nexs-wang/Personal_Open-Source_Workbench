@@ -102,8 +102,8 @@ ok("大小选择已移除", !html.includes("card-size") && !html.includes("appea
 ok("size类应用已移除", !app.includes("size-s") && !app.includes("size-m") && !app.includes("size-l"));
 ok("size样式已移除", !css.includes(".size-s") && !css.includes(".size-m") && !css.includes(".size-l"));
 ok("透明度滑杆0..90越大越透明", (html.match(/min="0" max="90"/g) || []).length >= 3 && html.includes("越大越透明"));
-ok("透明度联动模糊", blurForOpacity(100) === 14 && blurForOpacity(10) === 1
-  && css.includes("blur(var(--card-blur,14px))") && app.includes("--card-blur"));
+ok("透明度联动模糊", blurForOpacity(100) === 8 && blurForOpacity(10) === 1
+  && css.includes("blur(var(--card-blur,8px))") && app.includes("--card-blur"));
 ok("卡内表面随透明度", css.includes("calc(var(--card-alpha,.85)*.8)"));
 ok("个人信息卡可调外观", html.includes('data-appearance="profile"'));
 
@@ -409,5 +409,20 @@ ok("滚动区不触发卡片拖拽", app.includes(".card-scroll,.note-area,.snip
 ok("长名悬停全称多处", app.includes('class="task-title ${t.done ? "done-text" : ""}" title=')
   && app.includes('class="wc-name" title=') && app.includes("todo-text")
   && app.includes('class="folder-path"'));
+
+// 内存优化：模糊仅有背景时、背景 Blob URL 共用解码、预览懒挂载、头像下采样、缓存释放
+ok("模糊仅有背景图时启用", css.includes("body.has-bg .card {")
+  && !/\n\.card \{[^}]*backdrop-filter/.test(css));
+ok("背景BlobURL共用解码", app.includes("URL.createObjectURL(blob)")
+  && app.includes("URL.revokeObjectURL(currentBgObjectUrl)"));
+ok("背景预览仅设置页挂载", app.includes("currentView === \"settings\" && !!currentBgDisplayUrl")
+  && app.includes("syncBgPreview()"));
+ok("背景原图位图释放", app.includes("bmp.close?.()"));
+ok("头像下采样256", app.includes("AVATAR_MAX_EDGE = 256") && app.includes("downsampleAvatar(file)"));
+ok("旧大头像一次性缩小", app.includes("profileAvatarData.length > 160_000"));
+ok("软件列表关闭释放缓存", app.includes("installedCache = null;"));
+ok("时钟隐藏时不刷新", app.includes('document.hidden || currentView !== "home"'));
+ok("任务页默认今天日期", app.includes("dueInput.value = today()")
+  && app.includes('dueDate: fd.get("due_date") || today()'));
 
 console.log(`\nselftest: ${n} passed`);

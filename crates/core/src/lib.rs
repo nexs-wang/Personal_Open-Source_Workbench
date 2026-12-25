@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS custom_cards(
 );
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA cache_size=-512; -- 页缓存上限 512KB（默认 2MB），本地小库足够，省内存
 ";
 
 impl Store {

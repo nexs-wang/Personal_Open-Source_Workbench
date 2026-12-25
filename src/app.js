@@ -44,6 +44,7 @@ function showView(name) {
   if (name !== currentView) runCleanups(currentView);
   currentView = name;
   document.querySelectorAll(".view").forEach((v) => { v.hidden = v.id !== "view-" + name; });
+  if (typeof syncBgPreview === "function") syncBgPreview(); // 离开设置页释放背景预览解码
   if (loaders[name]) guard(loaders[name]);
 }
 document.querySelectorAll("[data-back]").forEach((b) =>
@@ -80,7 +81,7 @@ function clampOpacity(v, fallback) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(100, Math.max(10, Math.round(n))) : fallback;
 }
-function blurForOpacity(opacity) { return Math.round(clampOpacity(opacity, 85) / 100 * 14); }
+function blurForOpacity(opacity) { return Math.round(clampOpacity(opacity, 85) / 100 * 8); } // 上限 8px：14px 离屏缓冲过大，8px 毛玻璃观感接近
 // 滑杆透明度(0..90，越大越透明) <-> 存储不透明度(10..100)
 function transparencyOf(opacity) { return 100 - clampOpacity(opacity, 85); }
 function opacityOfTransparency(t) { return clampOpacity(100 - Number(t), 85); }
@@ -510,7 +511,7 @@ function bindTaskEditForm(form, t, reload) {
     if (v.error) { toast(v.error); return; }
     guard(async () => {
       await invoke("update_task", { id: t.id, title: fd.get("title"), notes: fd.get("notes") || "",
-        priority: Number(fd.get("priority")), dueDate: fd.get("due_date") || null,
+        priority: Number(fd.get("priority")), dueDate: fd.get("due_date") || today(), // 不选日期默认今天
         linkKind: v.kind, linkTarget: v.target });
       toast("任务已保存"); reload();
     });
@@ -712,7 +713,11 @@ async function toggleAppPicker(forceOpen) {
   const picker = $("#app-picker");
   if (!picker) return;
   picker.hidden = forceOpen ? false : !picker.hidden;
-  if (picker.hidden) return;
+  if (picker.hidden) { // 关闭即释放已安装软件列表 DOM 与缓存，下次打开重扫
+    const l = $("#app-installed"); if (l) l.innerHTML = "";
+    installedCache = null;
+    return;
+  }
   if (!installedCache) {
     try { installedCache = await invoke("list_installed_apps"); }
     catch (_) { installedCache = []; }
@@ -886,7 +891,7 @@ function renderCustomCards() {
     } else if (c.kind === "clock") {
       body.innerHTML = `<div class="clock-time">--:--:--</div><div class="sub">${esc(p.city||"")} · ${esc(p.tz||"")}</div>`;
       const el = body.querySelector(".clock-time");
-      const tick = () => { try { el.textContent = new Intl.DateTimeFormat("zh-CN",{timeZone:p.tz,hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"}).format(new Date()); } catch(_) { el.textContent = "时区不合法"; } };
+      const tick = () => { if (document.hidden || currentView !== "home") return; try { el.textContent = new Intl.DateTimeFormat("zh-CN",{timeZone:p.tz,hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"}).format(new Date()); } catch(_) { el.textContent = "时区不合法"; } };
       tick(); clockTimers.push(setInterval(tick, 1000));
     } else if (c.kind === "weather") {
       const cacheKey = "custom_weather_" + c.id;
@@ -1471,6 +1476,16 @@ async function loadProfile() {
   let p = { name: "", title: "", email: "", bio: "", avatar: "" };
   try { p = await invoke("get_profile"); } catch (_) {}
   profileAvatarData = p.avatar || "";
+  if (profileAvatarData.length > 160_000) { // 旧版原图头像一次性缩小迁移，数据不丢
+    try {
+      const blob = await (await fetch(profileAvatarData)).blob();
+      const small = await downsampleAvatar(blob);
+      if (small.length < profileAvatarData.length) {
+        profileAvatarData = small; p.avatar = small;
+        await invoke("set_profile", { profile: p });
+      }
+    } catch (_) { /* 缩小失败保留原头像 */ }
+  }
   avatarHtml($("#profile-avatar"), p);
   $("#profile-name-view").textContent = p.name || "未设置姓名";
   $("#profile-title-view").textContent = p.title || "";
@@ -1482,17 +1497,28 @@ async function loadProfile() {
   form.elements.email.value = p.email || "";
   form.elements.bio.value = p.bio || "";
 }
+const AVATAR_MAX_EDGE = 256; // 头像只显示 84px，下采样到 256 足够清晰，避免原图常驻解码
+async function downsampleAvatar(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch (_) { bmp = await createImageBitmap(file); }
+  const scale = Math.min(1, AVATAR_MAX_EDGE / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bmp.width * scale));
+  canvas.height = Math.max(1, Math.round(bmp.height * scale));
+  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close?.();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
 $("#profile-form").elements.avatar_file.addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  if (file.size > 512 * 1024) { toast("头像不能超过 512KB"); e.target.value = ""; return; }
-  const reader = new FileReader();
-  reader.onload = () => {
-    profileAvatarData = String(reader.result);
+  if (file.size > 8 * 1024 * 1024) { toast("头像图片太大了，请选 8MB 以内的"); e.target.value = ""; return; }
+  guard(async () => {
+    profileAvatarData = await downsampleAvatar(file);
     avatarHtml($("#profile-avatar"), { avatar: profileAvatarData, name: "" });
     toast("头像已选择，点保存生效");
-  };
-  reader.readAsDataURL(file);
+  });
 });
 $("#profile-avatar-clear").addEventListener("click", () => {
   profileAvatarData = "";
@@ -1517,6 +1543,8 @@ loaders.profile = loadProfile;
 // ---------- 任务 ----------
 let taskPage = 1;
 async function loadTasks() {
+  const dueInput = $("#task-form").elements.due_date;
+  if (!dueInput.value) dueInput.value = today(); // 添加任务默认今天，不选也按今天
   await loadCustomCards(); // 关联便签下拉/失效判断需要最新卡片列表
   syncTaskFormLinkFields();
   const f = $("#task-filter").value;
@@ -1733,14 +1761,27 @@ $("#global-opacity")?.addEventListener("change", () => guard(async () => {
 window.addEventListener("DOMContentLoaded", () => showView("home"));
 
 // ---------- 背景图 ----------
-function applyBackground(dataUrl) {
+let currentBgObjectUrl = ""; let currentBgDisplayUrl = ""; // 背景图 Blob URL：CSS 与预览共用同一份解码，不再常驻多 MB dataUrl 字符串
+async function bgDisplayUrl(dataUrl) {
+  if (!dataUrl) return "";
+  if (!dataUrl.startsWith("data:")) return dataUrl;
+  try {
+    const blob = await (await fetch(dataUrl)).blob();
+    return URL.createObjectURL(blob);
+  } catch (_) { return dataUrl; } // 转换失败回退原 dataUrl，功能不丢
+}
+async function applyBackground(dataUrl) {
   const body = document.body;
-  if (dataUrl) {
+  const url = await bgDisplayUrl(dataUrl);
+  if (currentBgObjectUrl && currentBgObjectUrl !== url) URL.revokeObjectURL(currentBgObjectUrl);
+  currentBgObjectUrl = url.startsWith("blob:") ? url : "";
+  currentBgDisplayUrl = url;
+  if (url) {
     body.classList.add("has-bg");
     // 不用 background 简写：WKWebView 对多层简写里 position/size/attachment 的解析不可靠，
     // 曾导致背景图不缩放不居中。逐项设置，cover 按比例铺满裁切、center 居中，窗口缩放自动适配。
     body.style.backgroundImage =
-      `linear-gradient(rgba(232,242,253,.18),rgba(232,242,253,.18)), url("${dataUrl}")`;
+      `linear-gradient(rgba(232,242,253,.18),rgba(232,242,253,.18)), url("${url}")`;
     body.style.backgroundSize = "cover, cover";
     body.style.backgroundPosition = "center center, center center";
     body.style.backgroundRepeat = "no-repeat, no-repeat";
@@ -1750,8 +1791,16 @@ function applyBackground(dataUrl) {
     body.style.backgroundImage = body.style.backgroundSize = body.style.backgroundPosition =
       body.style.backgroundRepeat = body.style.backgroundAttachment = "";
   }
+  syncBgPreview();
+}
+// 预览图只在设置页可见时挂载（与背景共用 Blob URL 同一份解码），离开设置页释放
+function syncBgPreview() {
   const prev = $("#bg-preview");
-  if (prev) { prev.src = dataUrl || ""; prev.style.display = dataUrl ? "block" : "none"; }
+  if (!prev) return;
+  const show = currentView === "settings" && !!currentBgDisplayUrl;
+  const src = show ? currentBgDisplayUrl : "";
+  if (prev.getAttribute("src") !== src) prev.src = src;
+  prev.style.display = show ? "block" : "none";
 }
 async function loadBackground() {
   try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
@@ -1781,6 +1830,7 @@ async function handleBgFile(file) {
     }
     if (dataUrl.length <= BG_MAX_DATAURL) break;
   }
+  bmp.close?.(); // 释放原图解码位图，不等 GC
   if (dataUrl.length > BG_MAX_DATAURL) { toast("压缩后仍过大，换一张图试试"); return; }
   await invoke("set_setting", { key: "bg_image", value: dataUrl });
   applyBackground(dataUrl); // 直接替换旧图并预览

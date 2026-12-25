@@ -20,10 +20,14 @@ h2 { font-size: 15px; margin: 0 0 10px; }
 .grow { flex: 1; }
 .card {
   background: rgba(255,255,255,var(--card-alpha,.85));
-  backdrop-filter: blur(var(--card-blur,14px)); -webkit-backdrop-filter: blur(var(--card-blur,14px));
   border: 1px solid rgba(255,255,255,calc(var(--card-alpha,.85)*.9)); border-radius: 20px;
   padding: 16px; margin-bottom: 14px;
   box-shadow: 0 8px 28px rgba(59,110,180,.13);
+}
+/* 毛玻璃模糊只在有背景图时启用：无背景图时每卡 backdrop-filter 仍各占离屏缓冲，
+   是 WebView 内存大头；透明度本身靠 alpha 呈现，不受影响。 */
+body.has-bg .card {
+  backdrop-filter: blur(var(--card-blur,8px)); -webkit-backdrop-filter: blur(var(--card-blur,8px));
 }
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-bottom: 1px solid rgba(147,197,253,.28); }
