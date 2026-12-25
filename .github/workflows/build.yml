@@ -19,22 +19,27 @@ jobs:
         run: node --check src/app.js
 
   build-macos:
-    runs-on: macos-latest
+    # macos-latest (arm64) pool is capacity-starved Dec 2026: jobs cancelled
+    # without a runner. Intel pool picks up in seconds; build a universal
+    # binary so the .app still runs natively on Apple Silicon and Intel.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: swatinem/rust-cache@v2
       - name: 生成图标（仓库不提交二进制）
         run: python3 scripts/make_icons.py
       - name: 安装 Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: 构建 macOS .app / .dmg
-        run: cargo tauri build --bundles app,dmg
+        run: cargo tauri build --target universal-apple-darwin --bundles app,dmg
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: personal-workbench-macos
           path: |
-            target/release/bundle/macos/*.app
-            target/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/macos/*.app
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
