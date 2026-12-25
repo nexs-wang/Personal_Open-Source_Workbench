@@ -244,7 +244,7 @@ function attachPointerDrag(el, id) {
   el.addEventListener("pointerdown", (e) => {
     if (activeDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    if (e.target.closest("input,select,textarea,a,label,.pager,.tile,.app-del,.recent-row,.task-check,.star-btn")) return;
+    if (e.target.closest("input,select,textarea,a,label,.pager,.tile,.app-del,.recent-row,.task-check,.star-btn,.card-scroll,.note-area,.snippet-text")) return;
     if (e.target.closest("button") && !e.target.closest(".drag-handle")) return;
     const colEl = el.closest(".col-cards");
     if (!colEl) return;
@@ -591,7 +591,7 @@ async function loadHome() {
   const taskRow = (t) => `<div class="task-row" data-task-row="${t.id}">
     <button class="task-check ${t.done ? "done" : ""}" data-task-toggle="${t.id}" data-done="${t.done ? 1 : 0}"
       aria-label="${t.done ? "取消完成" : "完成"}：${esc(t.title)}">${t.done ? "✓" : ""}</button>
-    <span class="task-main"><span class="task-title ${t.done ? "done-text" : ""}">${esc(t.title)}</span>${taskLinkChip(t)}</span>
+    <span class="task-main"><span class="task-title ${t.done ? "done-text" : ""}" title="${esc(t.title)}">${esc(t.title)}</span>${taskLinkChip(t)}</span>
     ${duePill(t.due_date)}
     <button class="star-btn ${t.priority === 2 ? "on" : ""}" data-task-star="${t.id}"
       title="星标（高优先级）" aria-label="切换星标：${esc(t.title)}">${t.priority === 2 ? "★" : "☆"}</button>
@@ -600,6 +600,7 @@ async function loadHome() {
   const allTasks = [...week.pending, ...week.done];
   cardBody("tasks").innerHTML = `
     <div class="week-range sub">${week.start.slice(5).replace("-", "/")}（周一）– ${week.end.slice(5).replace("-", "/")}（周日）</div>
+    <div class="card-scroll week-scroll">
     <div class="today-zone" data-zone="week-pending">
       <div class="zone-head"><span>待完成</span><span class="sub">${week.pending.length} 条</span></div>
       ${week.pending.map(taskRow).join("") || '<p class="empty">本周暂无待完成任务</p>'}
@@ -607,6 +608,7 @@ async function loadHome() {
     <div class="today-zone" data-zone="week-done">
       <div class="zone-head"><span>已完成</span><span class="sub">${week.done.length} 条</span></div>
       ${week.done.map(taskRow).join("") || '<p class="empty">本周还没有已完成任务</p>'}
+    </div>
     </div>
     <form class="quick-add" id="quick-task-form">
       <input name="title" placeholder="快速新建任务，回车添加" required aria-label="新任务标题">
@@ -657,12 +659,12 @@ async function loadHome() {
   // 中：最近使用（最近打开的软件，真实 last_opened_at）
   const recent = shortcutsCache.filter((s) => s.last_opened_at)
     .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at)).slice(0, 5);
-  cardBody("recent").innerHTML = recent.length ? recent.map((sc, i) => `
+  cardBody("recent").innerHTML = recent.length ? `<div class="card-scroll recent-scroll">` + recent.map((sc, i) => `
     <button class="recent-row" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}">
       <span class="recent-icon" style="background:${["linear-gradient(145deg,#3b82f6,#2563eb)","linear-gradient(145deg,#34d399,#059669)","linear-gradient(145deg,#fbbf24,#f59e0b)","linear-gradient(145deg,#a78bfa,#7c3aed)"][i % 4]}">${appInitial(sc.name)}</span>
       <span class="recent-name">${esc(sc.name)}</span>
       <span class="recent-time">${relTime(sc.last_opened_at)}</span>
-    </button>`).join("")
+    </button>`).join("") + `</div>`
     : '<p class="empty">打开过软件后，这里会显示最近使用</p>';
 
   // 右：快捷入口（全部软件 + 添加）
@@ -675,16 +677,16 @@ async function loadHome() {
 function renderQuickEntry() {
   const body = cardBody("quick-entry");
   if (!body) return;
-  body.innerHTML = `<div class="tile-grid">
+  body.innerHTML = `${shortcutsCache.length ? `<div class="app-grid card-scroll">
     ${shortcutsCache.map((sc, i) => `
       <div class="tile-wrap">
-        <button class="tile ${TINTS[i % 4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}（${esc(sc.path)}）" style="width:100%">
-          <span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name">${esc(sc.name)}</span>
+        <button class="tile app-tile ${TINTS[i % 4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}（${esc(sc.path)}）" style="width:100%">
+          <span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name" title="${esc(sc.name)}">${esc(sc.name)}</span>
         </button>
         <button class="app-del" data-del-app="${sc.id}" title="删除快捷方式" aria-label="删除${esc(sc.name)}快捷方式">×</button>
       </div>`).join("")}
-    <button class="tile" id="app-add-toggle"><span class="tile-icon">＋</span><span class="tile-name">添加软件</span></button>
-  </div>
+  </div>` : '<p class="empty">还没有软件，点下面添加</p>'}
+  <button class="card-add-btn" id="app-add-toggle">＋ 添加软件</button>
   <div id="app-picker" hidden>
     <input id="app-search" placeholder="搜索已安装软件…" style="width:100%;margin:10px 0 8px">
     <ul class="list app-list" id="app-installed"><li class="empty">正在扫描已安装软件…</li></ul>
@@ -779,11 +781,11 @@ function renderLinkCard(c, body, p) {
         <button>${editing >= 0 ? "保存" : "添加"}</button></span></form>`;
     })();
     body.innerHTML = `
-      ${items.length ? `<ul class="link-list">${items.map((it, i) => `
+      ${items.length ? `<ul class="link-list card-scroll">${items.map((it, i) => `
         <li class="link-row">
           <button class="link-main" data-open-link="${i}" title="${esc(it.url)}">
             <span class="link-favicon">${esc((it.name || linkDomain(it.url) || "?").trim().charAt(0).toUpperCase() || "?")}</span>
-            <span class="link-text"><span class="link-name">${esc(it.name || linkDomain(it.url))}</span>
+            <span class="link-text"><span class="link-name" title="${esc(it.name || linkDomain(it.url))}">${esc(it.name || linkDomain(it.url))}</span>
             <span class="link-domain">${esc(linkDomain(it.url))}</span></span>
             <span class="link-arrow">↗</span></button>
           <span class="link-actions">
@@ -862,17 +864,17 @@ function renderCustomCards() {
     const p = parsePayload(c);
     if (c.kind === "apps") {
       const apps = shortcutsCache.filter((sc) => (p.shortcut_ids || []).includes(sc.id));
-      body.innerHTML = apps.length ? `<div class="tile-grid">${apps.map((sc,i)=>`
-        <button class="tile ${TINTS[i%4]}" data-open-app="${sc.id}"><span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name">${esc(sc.name)}</span></button>`).join("")}</div>`
+      body.innerHTML = apps.length ? `<div class="app-grid card-scroll">${apps.map((sc,i)=>`
+        <button class="tile app-tile ${TINTS[i%4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}"><span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name" title="${esc(sc.name)}">${esc(sc.name)}</span></button>`).join("")}</div>`
         : '<p class="empty">所选软件已不存在，在快捷入口重新添加</p>';
     } else if (c.kind === "link") {
       renderLinkCard(c, body, p);
     } else if (c.kind === "folder") {
-      body.innerHTML = `<button class="link-card-btn" data-open-folder="1">📁 ${esc(p.path||"")}</button>`;
+      body.innerHTML = `<button class="link-card-btn" data-open-folder="1" title="${esc(p.path||"")}"><span class="folder-path">📁 ${esc(p.path||"")}</span></button>`;
       body.querySelector("[data-open-folder]").addEventListener("click", () =>
         guard(() => invoke("open_folder", { path: p.path })));
     } else if (c.kind === "note") {
-      body.innerHTML = `<textarea class="note-area" rows="4">${esc(p.text||"")}</textarea>
+      body.innerHTML = `<textarea class="note-area" rows="5" aria-label="备忘便签内容">${esc(p.text||"")}</textarea>
         <button class="ghost" data-save-note="1">保存便签</button>`;
       body.querySelector("[data-save-note]").addEventListener("click", () => guard(async () => {
         await saveCustom(c, { text: body.querySelector(".note-area").value }); toast("便签已保存");
@@ -892,25 +894,25 @@ function renderCustomCards() {
         <div class="sub">${esc(p.city||"")} · 点刷新获取</div>
         <button class="ghost" data-wrefresh="1">↻ 刷新天气</button>`;
       invoke("get_setting",{key:cacheKey}).then((v)=>{ const w=JSON.parse(v||"null");
-        if (w) body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]; }).catch(()=>{});
+        if (w) body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
+          + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : ""); }).catch(()=>{});
       body.querySelector("[data-wrefresh]").addEventListener("click", () => guard(async () => {
-        const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&current=temperature_2m,weather_code`);
-        if (!r.ok) throw new Error("天气获取失败");
-        const d = await r.json();
-        const w = { temp: d.current.temperature_2m, code: d.current.weather_code };
+        const w = await fetchCityWeather({ name: p.city || "", lat: p.lat, lon: p.lon });
+        if (!w) throw new Error("天气获取失败");
         await invoke("set_setting",{key:cacheKey,value:JSON.stringify(w)});
-        body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1];
+        body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
+          + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : "");
       }));
     } else if (c.kind === "snippet") {
-      body.innerHTML = `<pre class="snippet-text">${esc(p.text||"")}</pre><button class="ghost" data-copy="1">点击复制</button>`;
+      body.innerHTML = `<pre class="snippet-text card-scroll">${esc(p.text||"")}</pre><button class="ghost" data-copy="1">点击复制</button>`;
       body.querySelector("[data-copy]").addEventListener("click", () => guard(async () => {
         await navigator.clipboard.writeText(p.text || ""); toast("已复制到剪贴板");
       }));
     } else if (c.kind === "todo") {
       const items = Array.isArray(p.items) ? p.items : [];
-      body.innerHTML = `<ul class="list">${items.map((it,i)=>`<li>
+      body.innerHTML = `<ul class="list card-scroll todo-scroll">${items.map((it,i)=>`<li>
         <input type="checkbox" data-todo-i="${i}" ${it.done?"checked":""}>
-        <span class="grow ${it.done?"done-text":""}">${esc(it.text)}</span>
+        <span class="grow todo-text ${it.done?"done-text":""}" title="${esc(it.text)}">${esc(it.text)}</span>
         <button class="ghost" data-todo-del="${i}">×</button></li>`).join("") || '<li class="empty">暂无待办</li>'}</ul>
         <form class="quick-add" data-todo-form="1"><input name="text" placeholder="新增待办，回车添加" required><button>添加</button></form>`;
       body.querySelectorAll("[data-todo-i]").forEach((cb)=>cb.addEventListener("change",()=>guard(async()=>{
@@ -1254,6 +1256,31 @@ const WEATHER_DESC = (code) =>
   code === 45 || code === 48 ? ["🌫️", "雾"] : code >= 51 && code <= 57 ? ["🌦️", "毛毛雨"] :
   code >= 61 && code <= 67 ? ["🌧️", "雨"] : code >= 71 && code <= 77 ? ["🌨️", "雪"] :
   code >= 80 && code <= 82 ? ["🌦️", "阵雨"] : code >= 85 ? ["⛈️", "雷阵雨"] : ["🌡️", "未知"];
+// 预报响应解析（纯函数）：当前温度/天气 + 今日/明日高低温；daily 缺失时高低温为 null 不编造
+function parseCityForecast(data, name) {
+  if (!data?.current || typeof data.current.temperature_2m !== "number") return null;
+  const d = data.daily || {};
+  const num = (arr, i) => Array.isArray(arr) && typeof arr[i] === "number" ? arr[i] : null;
+  return { name, temp: data.current.temperature_2m, code: data.current.weather_code,
+    lo: num(d.temperature_2m_min, 0), hi: num(d.temperature_2m_max, 0),
+    tomorrowLo: num(d.temperature_2m_min, 1), tomorrowHi: num(d.temperature_2m_max, 1),
+    tomorrowCode: num(d.weather_code, 1) };
+}
+// 多城市行模型（纯函数）：每城一行同时显示；单城无数据只标记该行失败，不影响其他城市
+function weatherCityRows(cities, items) {
+  const byName = new Map((items || []).map((i) => [i.name, i]));
+  return (cities || []).map((c) => {
+    const i = byName.get(c.name);
+    const ok = !!i && typeof i.temp === "number";
+    const [icon, desc] = ok ? WEATHER_DESC(i.code) : ["🌡️", "未获取"];
+    const range = (lo, hi) => lo != null && hi != null ? `${Math.round(lo)}~${Math.round(hi)}°` : "";
+    const todayRange = ok ? range(i.lo, i.hi) : "";
+    const tomorrowRange = ok ? range(i.tomorrowLo, i.tomorrowHi) : "";
+    return { name: c.name, ok, icon, desc, temp: ok ? Math.round(i.temp) : null,
+      forecast: [todayRange && `今日 ${todayRange}`, tomorrowRange && `明 ${tomorrowRange}`]
+        .filter(Boolean).join(" · ") };
+  });
+}
 // 多城市天气：settings.weather_cities_v1 存 [{name,lat,lon}]；旧单城市 weather_city/lat/lon
 // 在新键不存在时迁移为列表第一项（新键存在哪怕为空数组也不再迁移，用户删光就是删光）。
 const WEATHER_CITIES_MAX = 8;
@@ -1360,52 +1387,62 @@ async function renderWeatherCard() {
   const week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][now.getDay()];
   await loadWeatherCities();
   const cache = await loadWeatherCache();
-  const byName = new Map((cache?.items || []).map((i) => [i.name, i]));
-  const first = weatherCities[0];
-  const w = first ? byName.get(first.name) : null;
-  const [icon, desc] = w ? WEATHER_DESC(w.code) : ["🌡️", "未获取"];
-  const rest = weatherCities.slice(1).map((c) => {
-    const i = byName.get(c.name);
-    const [ic, ds] = i ? WEATHER_DESC(i.code) : ["🌡️", "未获取"];
-    return `<li><span>${ic}</span><span class="wc-name">${esc(c.name)}</span>
-      <span class="sub">${ds}</span><span class="wc-temp">${i ? Math.round(i.temp) + "°C" : "--°C"}</span></li>`;
-  }).join("");
+  const rows = weatherCityRows(weatherCities, cache?.items || []);
   body.innerHTML = `
-    <div class="weather-date">${now.getMonth() + 1}月${now.getDate()}日</div>
-    <div class="weather-sub">${week} · ${lunarText(now)}</div>
-    <div class="weather-now">
-      <span class="weather-icon">${icon}</span>
-      <span><span class="weather-temp">${w ? Math.round(w.temp) + "°C" : "--°C"}</span>
-      <div class="weather-desc">${first ? esc(first.name) : "未设置城市"} · ${desc}${cache?.at ? ` · ${relTime(cache.at)}更新` : "，点刷新获取"}</div></span>
+    <div class="weather-head">
+      <div><span class="weather-date">${now.getMonth() + 1}月${now.getDate()}日</span>
+      <span class="weather-sub">${week} · ${lunarText(now)}</span></div>
+      <button class="weather-refresh" id="weather-refresh" title="刷新全部城市天气">↻ 刷新</button>
     </div>
-    ${rest ? `<ul class="weather-cities">${rest}</ul>` : ""}
-    <button class="weather-refresh" id="weather-refresh">↻ 刷新天气</button>`;
-  $("#weather-refresh").addEventListener("click", () => guard(refreshWeather));
+    ${rows.length ? `<ul class="weather-cities card-scroll">${rows.map((r, i) => `
+      <li class="weather-row" title="${esc(r.name)}">
+        <span class="wc-icon">${r.icon}</span>
+        <span class="wc-main"><span class="wc-name" title="${esc(r.name)}">${esc(r.name)}</span>
+        <span class="wc-desc">${r.desc}${r.forecast ? ` · ${r.forecast}` : ""}</span></span>
+        ${r.ok ? `<span class="wc-temp">${r.temp}°C</span>`
+          : `<button class="wc-retry" data-weather-retry="${i}" title="只重试${esc(r.name)}">重试</button>`}
+      </li>`).join("")}</ul>`
+    : '<p class="empty weather-empty">未设置城市，去设置里搜索添加</p>'}
+    <div class="weather-updated sub">${cache?.at ? `${relTime(cache.at)}更新 · ${rows.length} 个城市同时显示` : "点刷新获取各城市天气"}</div>`;
+  $("#weather-refresh").addEventListener("click", () => guard(() => refreshWeather()));
+  body.querySelectorAll("[data-weather-retry]").forEach((b) =>
+    b.addEventListener("click", () => guard(() => refreshWeather(Number(b.dataset.weatherRetry)))));
 }
-async function refreshWeather() {
+async function fetchCityWeather(c) {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}` +
+    `&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=2&timezone=auto`;
+  for (let i = 0; i < 2; i++) { // 每城有限重试 1 次，单城失败不拖垮全卡
+    try {
+      const r = await fetch(url);
+      if (r.ok) {
+        const item = parseCityForecast(await r.json(), c.name);
+        if (item) return item;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+async function refreshWeather(onlyIndex = null) {
   await loadWeatherCities();
   if (!weatherCities.length) { toast("先在设置里添加天气城市"); return; }
+  const targets = onlyIndex == null ? weatherCities
+    : weatherCities[onlyIndex] ? [weatherCities[onlyIndex]] : [];
+  if (!targets.length) return;
   const old = await loadWeatherCache();
-  const oldByName = new Map((old?.items || []).map((i) => [i.name, i]));
+  const merged = new Map((old?.items || [])
+    .filter((i) => weatherCities.some((c) => c.name === i.name)).map((i) => [i.name, i]));
+  const fetched = await Promise.all(targets.map(fetchCityWeather));
   let okCount = 0;
-  const items = await Promise.all(weatherCities.map(async (c) => {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&current=temperature_2m,weather_code`;
-    for (let i = 0; i < 2; i++) { // 每城有限重试 1 次，单城失败保留旧缓存不拖垮全卡
-      try {
-        const r = await fetch(url);
-        if (r.ok) {
-          const d = await r.json();
-          if (d?.current) { okCount++; return { name: c.name, temp: d.current.temperature_2m, code: d.current.weather_code }; }
-        }
-      } catch (_) {}
-    }
-    return oldByName.get(c.name) || { name: c.name, temp: null, code: -1 };
-  }));
-  if (!okCount) { toast("天气获取失败，稍后再试"); return; }
+  fetched.forEach((item) => { if (item) { merged.set(item.name, item); okCount++; } });
+  if (!okCount) {
+    toast(onlyIndex == null ? "天气获取失败，稍后再试" : `${targets[0].name}天气获取失败，稍后再试`);
+    renderWeatherCard(); return;
+  }
   const cache = { at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00",
-    items: items.filter((i) => typeof i.temp === "number") };
+    items: weatherCities.map((c) => merged.get(c.name)).filter((i) => i && typeof i.temp === "number") };
   try { await invoke("set_setting", { key: "weather_cache_v2", value: JSON.stringify(cache) }); } catch (_) {}
-  toast(`已更新 ${okCount}/${weatherCities.length} 个城市天气`);
+  toast(onlyIndex == null ? `已更新 ${okCount}/${weatherCities.length} 个城市天气`
+    : `${targets[0].name}天气已更新`);
   renderWeatherCard();
 }
 
@@ -1626,14 +1663,14 @@ function renderWeatherCityList() {
   const ul = $("#weather-city-list");
   if (!ul) return;
   ul.innerHTML = (weatherCities || []).map((c, i) => `<li>
-    <span class="grow">${esc(c.name)}</span>
-    ${i === 0 ? '<span class="sub">主城市</span>' : ""}
+    <span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
+    <span class="sub">第 ${i + 1} 行</span>
     <button type="button" class="ghost" data-weather-del="${i}" aria-label="删除${esc(c.name)}">删除</button></li>`).join("")
     || '<li class="empty">还没有城市，在下面搜索添加</li>';
   ul.querySelectorAll("[data-weather-del]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       weatherCities = removeWeatherCity(weatherCities, Number(b.dataset.weatherDel));
-      await saveWeatherCities(); renderWeatherCityList(); toast("城市已删除，回首页点刷新");
+      await saveWeatherCities(); renderWeatherCityList(); renderWeatherCard(); toast("城市已删除");
     })));
 }
 async function loadSettings() {
@@ -1676,7 +1713,7 @@ $("#weather-form").addEventListener("submit", (e) => {
         weatherCities = r.list;
         await saveWeatherCities(); renderWeatherCityList();
         e.target.reset(); ul.innerHTML = "";
-        toast("城市已添加，回首页点刷新");
+        renderWeatherCard(); toast("城市已添加，回首页点刷新");
       })));
   });
 });

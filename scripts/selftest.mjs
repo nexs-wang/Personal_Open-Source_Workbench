@@ -316,7 +316,7 @@ ok("后端关联列与校验", core.includes("link_kind") && core.includes("pars
 ok("日历收紧", css.includes("min-height:35px") && !css.includes("min-height:44px")
   && css.includes("cal-nums-zero") && app.includes("cal-nums-zero"));
 ok("多城市复核入口齐全", html.includes('id="weather-city-list"') && app.includes("weather-cities")
-  && app.includes("removeWeatherCity") && app.includes("主城市"));
+  && app.includes("removeWeatherCity"));
 
 // 22 三项：完成去工时 / 快捷入口改名删除 / 天气搜城市添加
 ok("完成无工时说法UI", !app.includes("工时（可不填）") && !app.includes("项目（可选）")
@@ -356,5 +356,58 @@ ok("自定义天气卡旧卡坐标保留", app.includes("sanitizeWeatherCity({ n
   && app.includes("payload = { ...cardWeatherPick }"));
 ok("地名搜索设置与卡片共用", (app.match(/await searchGeocoding\(name\)/g) || []).length === 2
   && (app.match(/geocoding-api\.open-meteo\.com/g) || []).length === 1);
+
+// 23 排版轮：多城市同时显示/默认排版/软件网格/多项卡固定高滚动
+const fcSrc = app.slice(app.indexOf("const WEATHER_DESC"), app.indexOf("// 多城市天气：settings"));
+const { parseCityForecast, weatherCityRows } =
+  new Function(fcSrc + "; return { parseCityForecast, weatherCityRows };")();
+const fc = parseCityForecast({ current: { temperature_2m: 18.4, weather_code: 1 },
+  daily: { temperature_2m_min: [11.2, 9.6], temperature_2m_max: [21.8, 19.1], weather_code: [1, 61] } }, "上海");
+ok("预报解析当前+今日明日高低温", fc.temp === 18.4 && fc.lo === 11.2 && fc.hi === 21.8
+  && fc.tomorrowLo === 9.6 && fc.tomorrowHi === 19.1);
+ok("预报缺daily不编造高低温", parseCityForecast({ current: { temperature_2m: 5, weather_code: 0 } }, "北京").hi === null);
+ok("预报坏响应返回null", parseCityForecast(null, "x") === null
+  && parseCityForecast({ current: {} }, "x") === null);
+const cities3 = [{name:"上海"},{name:"北京"},{name:"广州"}];
+const rows3 = weatherCityRows(cities3, [
+  {name:"上海",temp:18.4,code:1,lo:11,hi:22,tomorrowLo:10,tomorrowHi:19},
+  {name:"北京",temp:3.2,code:0,lo:-2,hi:7,tomorrowLo:-4,tomorrowHi:5},
+  {name:"广州",temp:26.1,code:61,lo:21,hi:29,tomorrowLo:20,tomorrowHi:27}]);
+ok("三城同时显示行模型", rows3.length === 3 && rows3.every(r => r.ok)
+  && rows3.map(r => r.temp).join(",") === "18,3,26"
+  && rows3[0].forecast.includes("今日 11~22°") && rows3[0].forecast.includes("明 10~19°"));
+const cities6 = ["上海","北京","广州","深圳","成都","西安"].map(name => ({ name }));
+const rows6 = weatherCityRows(cities6,
+  cities6.slice(0,5).map((c,i) => ({ name:c.name, temp:10+i, code:1, lo:5, hi:15, tomorrowLo:4, tomorrowHi:14 })));
+ok("五城以上整齐成行", rows6.length === 6 && rows6.slice(0,5).every(r => r.ok));
+ok("单城失败只影响该行", rows6[5].ok === false && rows6[5].desc === "未获取"
+  && rows6[0].ok === true);
+ok("天气行固定高卡内滚动", css.includes(".weather-row") && css.includes("height:52px")
+  && css.includes("max-height:calc(52px*3 + 8px)") && app.includes('class="weather-cities card-scroll"'));
+ok("天气单城重试与删城即时消失", app.includes("data-weather-retry") && app.includes("refreshWeather(Number(b.dataset.weatherRetry))")
+  && app.includes("renderWeatherCard(); toast(\"城市已删除\")"));
+ok("预报请求含daily两天", app.includes("daily=temperature_2m_max,temperature_2m_min,weather_code")
+  && app.includes("forecast_days=2"));
+ok("默认三列均衡中栏重心", css.includes("grid-template-columns: 240px minmax(380px, 1.6fr) minmax(284px, 1fr)")
+  && app.includes('mid: ["tasks", "calendar", "recent"]'));
+ok("软件网格固定格两行滚动", css.includes(".app-grid") && css.includes("repeat(auto-fill,minmax(72px,1fr))")
+  && css.includes("max-height:calc(86px*2 + 13px)") && css.includes(".app-tile { height:86px")
+  && (app.match(/app-grid card-scroll/g) || []).length === 2);
+ok("软件名截断悬停全称", css.includes(".tile .tile-name") && app.includes('class="tile-name" title="${esc(sc.name)}"'));
+ok("添加软件按钮固定卡底", app.includes('class="card-add-btn" id="app-add-toggle"')
+  && app.indexOf("app-grid card-scroll") < app.indexOf('id="app-add-toggle"'));
+ok("多项卡卡内滚动类齐全", (app.match(/card-scroll/g) || []).length >= 7
+  && css.includes(".week-scroll { max-height:330px") && css.includes(".todo-scroll")
+  && css.includes(".link-list") && css.includes("max-height:calc(54px*4 + 18px)"));
+ok("链接添加按钮在滚动列表外", app.indexOf('class="link-list card-scroll"') < app.indexOf('data-link-add'));
+ok("待办添加框在滚动列表外", app.indexOf("todo-scroll") < app.indexOf("data-todo-form"));
+ok("本周快速新建在滚动区外", app.indexOf("week-scroll") < app.indexOf('id="quick-task-form"'));
+ok("便签片段固定高", css.includes(".note-area") && css.includes("height:124px")
+  && css.includes("max-height:168px"));
+ok("滚动区不触发卡片拖拽", app.includes(".card-scroll,.note-area,.snippet-text")
+  && css.includes("touch-action:pan-y"));
+ok("长名悬停全称多处", app.includes('class="task-title ${t.done ? "done-text" : ""}" title=')
+  && app.includes('class="wc-name" title=') && app.includes("todo-text")
+  && app.includes('class="folder-path"'));
 
 console.log(`\nselftest: ${n} passed`);

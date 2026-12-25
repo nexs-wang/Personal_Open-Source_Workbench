@@ -1,5 +1,6 @@
 // 回归测试：删卡后布局清理 + 跨栏布局恢复（纯逻辑模拟，与 app.js loadHomeLayout 同规则）
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 const HOME_COLS = { left:["quick-actions","storage"], mid:["tasks","calendar","recent"], right:["weather","quick-entry"] };
 function buildLayout(saved, customCards) {
   const builtin = Object.values(HOME_COLS).flat();
@@ -26,4 +27,10 @@ let homeLayout = null;
 assert.throws(() => { for (const col of Object.keys(HOME_COLS)) homeLayout[col]; });
 homeLayout = buildLayout({}, []); // 修复后顺序
 for (const col of Object.keys(HOME_COLS)) assert.ok(Array.isArray(homeLayout[col]));
+// 排版轮：三列均衡 + 多项卡固定高卡内滚动（CSS 契约）
+const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+assert.ok(css.includes("grid-template-columns: 240px minmax(380px, 1.6fr) minmax(284px, 1fr)"));
+assert.ok(css.includes(".card-scroll") && css.includes("overflow-y:auto"));
+assert.ok(css.includes("max-height:calc(86px*2 + 13px)")); // 软件网格两行滚动
+assert.ok(css.includes("max-height:calc(52px*3 + 8px)")); // 天气三行滚动
 console.log("home layout regression tests passed");
