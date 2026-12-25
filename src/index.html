@@ -17,6 +17,7 @@
         <div class="home-col" id="col-left">
           <article class="card glass profile-card" id="card-profile" data-goto="profile"
                    tabindex="0" role="button" aria-label="个人信息，点击查看详情">
+            <button class="card-appearance profile-appearance" data-appearance="profile" title="卡片外观（透明度/大小）" aria-label="调整个人信息卡外观">🎨</button>
             <span class="profile-arrow">›</span>
             <div class="avatar-wrap">
               <div class="avatar" id="home-avatar">?</div>
@@ -33,6 +34,8 @@
         <div class="home-col" id="col-mid"><div class="col-cards" data-col="mid"></div></div>
         <div class="home-col" id="col-right"><div class="col-cards" data-col="right"></div></div>
       </div>
+      <button id="bg-change-btn" class="bg-change-btn" title="更换背景图片">🖼 换背景</button>
+      <input type="file" id="bg-file-home" accept="image/png,image/jpeg,image/webp" hidden>
     </section>
 
     <section class="view" id="view-profile" hidden>
@@ -126,9 +129,15 @@
       <p class="sub">天气来自 Open-Meteo（免 key），首页天气卡点「刷新」才请求，默认不自动刷新，结果本地缓存。</p></div>
       <div class="card"><h2>背景图</h2>
       <p class="sub">选择本地图片设为工作台背景（自动缩放至最长边 1920px 并压缩后存本地数据库，重启保留；卡片保持毛玻璃底，文字可读）。</p>
-      <div class="toolbar"><label class="ghost" style="padding:7px 14px;border-radius:10px;cursor:pointer;background:rgba(219,234,254,.8);color:#2b4a7a">选择图片<input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+      <div class="toolbar"><label class="ghost" style="padding:7px 14px;border-radius:10px;cursor:pointer;background:rgba(219,234,254,.8);color:#2b4a7a">更换图片<input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp" hidden></label>
       <button type="button" class="ghost" id="bg-remove">移除背景图</button></div>
-      <img id="bg-preview" alt="背景图预览"></div>
+      <img id="bg-preview" alt="背景图预览">
+      <p class="sub">首页右下角「🖼 换背景」也可直接更换。</p></div>
+      <div class="card"><h2>卡片透明度</h2>
+      <label class="range-row">全局默认透明度
+        <input type="range" id="global-opacity" min="40" max="100" step="1" value="85">
+        <span id="global-opacity-value">85%</span></label>
+      <p class="sub">只影响卡片底色，文字保持不透明。每张卡右上角 🎨 可单独调透明度和大小（小/中/大），单独设置优先于全局。</p></div>
       <div class="card"><h2>说明</h2>
       <p class="sub">首页三栏卡片按住拖动可在同栏内调整顺序；软件在首页「快捷入口」添加/删除；个人信息点击左上角卡片编辑。</p></div>
     </section>
@@ -145,9 +154,30 @@
         <label>标题 <input name="title" required maxlength="60" placeholder="卡片标题"></label>
         <label>所在栏 <select name="col"><option value="left">左栏</option><option value="mid">中栏</option><option value="right">右栏</option></select></label>
         <div id="card-fields"></div>
+        <label>卡片透明度 <span class="range-row">
+          <input type="range" name="opacity" id="card-opacity" min="40" max="100" step="1" value="85">
+          <span id="card-opacity-value">85%</span></span></label>
+        <label>卡片大小 <select name="size" id="card-size">
+          <option value="s">小</option><option value="m" selected>中</option><option value="l">大</option>
+        </select></label>
         <p class="sub" id="card-form-error"></p>
         <div class="toolbar" style="margin:0"><button type="submit" id="card-submit">创建</button>
         <button type="button" class="ghost" id="card-cancel">取消</button></div>
+      </form>
+    </dialog>
+    <dialog id="appearance-dialog">
+      <form method="dialog" id="appearance-form">
+        <h2>卡片外观</h2>
+        <label class="check-row"><input type="checkbox" id="appearance-follow"> 透明度跟随全局默认</label>
+        <label>透明度 <span class="range-row">
+          <input type="range" id="appearance-opacity" min="40" max="100" step="1" value="85">
+          <span id="appearance-opacity-value">85%</span></span></label>
+        <label>大小 <select id="appearance-size">
+          <option value="s">小</option><option value="m">中</option><option value="l">大</option>
+        </select></label>
+        <p class="sub">透明度只影响卡片底色，文字保持不透明。</p>
+        <div class="toolbar" style="margin:0"><button type="submit">保存</button>
+        <button type="button" class="ghost" id="appearance-cancel">取消</button></div>
       </form>
     </dialog>
 </main>
