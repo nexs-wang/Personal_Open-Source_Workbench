@@ -79,12 +79,22 @@ async function loadHomeLayout() {
   await loadCustomCards();
   let saved = {};
   try { saved = JSON.parse(await invoke("get_setting", { key: "home_layout_v2" }) || "{}"); } catch (_) {}
-  homeLayout = {};
-  for (const [col, ids] of Object.entries(HOME_COLS)) {
-    const mine = customCards.filter((c) => c.col === col).map((c) => "custom-" + c.id);
-    const all = [...ids, ...mine];
+  const builtin = Object.values(HOME_COLS).flat();
+  const customIds = customCards.map((c) => "custom-" + c.id);
+  const allIds = new Set([...builtin, ...customIds]);
+  homeLayout = { left: [], mid: [], right: [] };
+  const placed = new Set();
+  for (const col of Object.keys(HOME_COLS)) {
     const s = Array.isArray(saved[col]) ? saved[col] : [];
-    homeLayout[col] = [...s.filter((id) => all.includes(id)), ...all.filter((id) => !s.includes(id))];
+    for (const id of s) {
+      if (allIds.has(id) && !placed.has(id)) { homeLayout[col].push(id); placed.add(id); }
+    }
+  }
+  for (const [col, ids] of Object.entries(HOME_COLS))
+    for (const id of ids) if (!placed.has(id)) { homeLayout[col].push(id); placed.add(id); }
+  for (const c of customCards) {
+    const id = "custom-" + c.id;
+    if (!placed.has(id)) { homeLayout[c.col] = homeLayout[c.col] || []; homeLayout[c.col].push(id); placed.add(id); }
   }
   return homeLayout;
 }
@@ -181,13 +191,20 @@ function attachPointerDrag(el, id) {
       ev.preventDefault();
       el.style.left = (rect.left + ev.clientX - startX) + "px";
       el.style.top = (rect.top + ev.clientY - startY) + "px";
-      const siblings = [...colEl.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
+      // 跨栏：按指针 x 找目标栏（最近的栏），栏内按 y 定落位
+      let targetCol = colEl, best = Infinity;
+      document.querySelectorAll(".col-cards").forEach((c) => {
+        const r = c.getBoundingClientRect();
+        const dx = ev.clientX < r.left ? r.left - ev.clientX : ev.clientX > r.right ? ev.clientX - r.right : 0;
+        if (dx < best) { best = dx; targetCol = c; }
+      });
+      const siblings = [...targetCol.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
       let placed = false;
       for (const sib of siblings) {
         const r = sib.getBoundingClientRect();
-        if (ev.clientY < r.top + r.height / 2) { colEl.insertBefore(placeholder, sib); placed = true; break; }
+        if (ev.clientY < r.top + r.height / 2) { targetCol.insertBefore(placeholder, sib); placed = true; break; }
       }
-      if (!placed) colEl.appendChild(placeholder);
+      if (!placed) targetCol.appendChild(placeholder);
     };
     const onUp = async () => {
       el.removeEventListener("pointermove", onMove);
@@ -198,9 +215,19 @@ function attachPointerDrag(el, id) {
       placeholder.replaceWith(el);
       el.classList.remove("dragging");
       el.style.width = el.style.left = el.style.top = "";
-      homeLayout[colEl.dataset.col] = [...colEl.querySelectorAll(".home-card")]
-        .map((c) => c.dataset.cardId).filter(Boolean);
+      document.querySelectorAll(".col-cards").forEach((c) => {
+        homeLayout[c.dataset.col] = [...c.querySelectorAll(".home-card")]
+          .map((x) => x.dataset.cardId).filter(Boolean);
+      });
       await saveHomeLayout();
+      if (id.startsWith("custom-")) {
+        const newCol = el.closest(".col-cards")?.dataset.col;
+        const card = customCards.find((c) => "custom-" + c.id === id);
+        if (card && newCol && card.col !== newCol) {
+          card.col = newCol;
+          try { await invoke("set_custom_card_col", { id: card.id, col: newCol }); } catch (_) {}
+        }
+      }
     };
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerup", onUp);
@@ -436,8 +463,14 @@ async function saveCustom(c, payload) {
 function renderCustomCards() {
   document.querySelectorAll("[data-del-card]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
+      const delId = "custom-" + b.dataset.delCard;
       await invoke("delete_custom_card", { id: Number(b.dataset.delCard) });
-      toast("卡片已删除"); homeLayout = null; renderHomeCards(); loadHome();
+      customCards = customCards.filter((c) => "custom-" + c.id !== delId);
+      for (const col of Object.keys(homeLayout || {}))
+        homeLayout[col] = homeLayout[col].filter((x) => x !== delId);
+      await saveHomeLayout();
+      toast("卡片已删除");
+      homeLayout = null; await loadHomeLayout(); renderHomeCards(); loadHome();
     })));
   for (const c of customCards) {
     const body = cardBody("custom-" + c.id);
