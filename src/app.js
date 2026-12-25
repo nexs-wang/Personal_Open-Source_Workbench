@@ -56,13 +56,14 @@ document.querySelectorAll("[data-back]").forEach((b) =>
 // 拖拽：Pointer Events 手写，整卡非交互区域按下、移动超阈值才算拖拽；顺序存 settings.home_layout_v2。
 const HOME_COLS = {
   left: ["quick-actions", "storage"],
-  mid: ["tasks", "recent", "today"],
+  mid: ["tasks", "calendar", "recent", "today"],
   right: ["weather", "quick-entry"],
 };
 const CARD_DEFS = {
   "quick-actions": { title: "快捷操作", icon: "⚡", goto: null },
   "storage": { title: "存储空间", icon: "◔", goto: "settings" },
   "tasks": { title: "今日任务", icon: "☑", goto: "tasks" },
+  "calendar": { title: "日历", icon: "📅", goto: null },
   "recent": { title: "最近使用", icon: "◷", goto: null },
   "today": { title: "今日工作记录", icon: "✎", goto: "records" },
   "weather": { title: "", icon: "", goto: null },
@@ -127,7 +128,7 @@ function homeCardEl(id) {
   } else {
     el.innerHTML = `<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${def.title}</h2>
       ${def.goto || id === "recent" ? `<button class="more-link" data-more="${id}">更多 ›</button>` : ""}
-      ${custom ? `<button class="card-del" data-del-card="${custom.id}" title="删除卡片" aria-label="删除${esc(custom.title)}卡片">×</button>` : ""}
+      ${custom ? `<button class="card-edit" data-edit-card="${custom.id}" title="编辑卡片" aria-label="编辑${esc(custom.title)}">✎</button><button class="card-del" data-del-card="${custom.id}" title="删除卡片" aria-label="删除${esc(custom.title)}卡片">×</button>` : ""}
       <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+↑/↓）"
         aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
       <div class="card-body"></div>`;
@@ -386,6 +387,7 @@ async function loadHome() {
 
   // 右：快捷入口（全部软件 + 添加）
   renderQuickEntry();
+  renderCalendarCard();
   renderCustomCards();
   bindAppTiles($("#view-home"));
 }
@@ -461,6 +463,11 @@ async function saveCustom(c, payload) {
   c.payload = JSON.stringify(payload);
 }
 function renderCustomCards() {
+  document.querySelectorAll("[data-edit-card]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const c = customCards.find((x) => x.id === Number(b.dataset.editCard));
+      if (c) openEditCard(c);
+    }));
   document.querySelectorAll("[data-del-card]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       const delId = "custom-" + b.dataset.delCard;
@@ -544,6 +551,9 @@ function renderCustomCards() {
   }
   bindAppTiles($("#view-home"));
 }
+const CLOCK_CITIES = [["上海","Asia/Shanghai"],["北京","Asia/Shanghai"],["东京","Asia/Tokyo"],
+["新加坡","Asia/Singapore"],["伦敦","Europe/London"],["巴黎","Europe/Paris"],
+["纽约","America/New_York"],["洛杉矶","America/Los_Angeles"],["悉尼","Australia/Sydney"],["迪拜","Asia/Dubai"]];
 const CARD_FIELDS = {
   apps: () => shortcutsCache.length ? shortcutsCache.map((sc)=>
     `<label class="check-row"><input type="checkbox" name="shortcut_ids" value="${sc.id}"> ${esc(sc.name)}</label>`).join("")
@@ -551,9 +561,8 @@ const CARD_FIELDS = {
   link: () => `<label>链接 URL <input name="url" required placeholder="https://example.com"></label>`,
   folder: () => `<label>文件夹路径 <input name="path" required placeholder="/Users/你/Documents"></label>`,
   note: () => `<label>便签内容 <textarea name="text" required rows="4"></textarea></label>`,
-  countdown: () => `<label>目标日期 <input name="date" type="date" required></label>`,
-  clock: () => `<label>城市名 <input name="city" required placeholder="东京"></label>
-    <label>IANA 时区 <input name="tz" required placeholder="Asia/Tokyo"></label>`,
+  countdown: () => `<label>目标日期（默认 7 天后） <input name="date" type="date" value="${addDays(today(),7)}"></label>`,
+  clock: () => `<label>城市 <select name="city_tz">${CLOCK_CITIES.map(([c,tz])=>`<option value="${esc(c)}|${tz}" ${tz==="Asia/Shanghai"?"selected":""}>${c}（${tz}）</option>`).join("")}</select></label>`,
   weather: () => `<label>城市名 <input name="city" required placeholder="北京"></label>
     <label>纬度 <input name="lat" type="number" step="0.0001" required></label>
     <label>经度 <input name="lon" type="number" step="0.0001" required></label>`,
@@ -565,33 +574,118 @@ function refreshCardFields() {
   $("#card-fields").innerHTML = CARD_FIELDS[kind]();
   $("#card-form-error").textContent = "";
 }
-$("#create-card-btn").addEventListener("click", () => { refreshCardFields(); $("#card-dialog").showModal(); });
+let editingCardId = null;
+$("#create-card-btn").addEventListener("click", () => {
+  editingCardId = null; $("#card-form").reset(); $("#card-kind").disabled = false;
+  document.querySelector("#card-dialog h2").textContent = "创建卡片";
+  refreshCardFields(); $("#card-dialog").showModal();
+});
+function openEditCard(c) {
+  editingCardId = c.id;
+  const form = $("#card-form"); form.reset();
+  $("#card-kind").value = c.kind; $("#card-kind").disabled = true;
+  form.elements.title.value = c.title; form.elements.col.value = c.col;
+  document.querySelector("#card-dialog h2").textContent = "编辑卡片";
+  refreshCardFields();
+  const p = parsePayload(c);
+  const set = (name, v) => { const el = form.elements[name]; if (el && v != null) el.value = v; };
+  set("url", p.url); set("path", p.path); set("text", p.text); set("date", p.date);
+  set("city", p.city); set("lat", p.lat); set("lon", p.lon);
+  if (c.kind === "clock") set("city_tz", `${p.city}|${p.tz}`);
+  if (c.kind === "todo") set("items", (p.items||[]).map((i)=>i.text).join("\n"));
+  if (c.kind === "apps") form.querySelectorAll('[name="shortcut_ids"]').forEach((cb)=>
+    cb.checked = (p.shortcut_ids||[]).includes(Number(cb.value)));
+  $("#card-dialog").showModal();
+}
 $("#card-kind").addEventListener("change", refreshCardFields);
 $("#card-cancel").addEventListener("click", () => $("#card-dialog").close());
 $("#card-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const kind = fd.get("kind"), title = String(fd.get("title")||"").trim(), col = fd.get("col");
+  const kind = fd.get("kind");
+  const DEFAULT_TITLES = {apps:"软件快捷方式",link:"网页链接",folder:"文件夹",note:"备忘便签",
+    countdown:"倒计时",clock:"时钟",weather:"天气",snippet:"文本片段",todo:"迷你待办"};
+  const title = String(fd.get("title")||"").trim() || DEFAULT_TITLES[kind] || "卡片";
+  const col = fd.get("col");
   let payload = {};
   try {
     if (kind === "apps") payload = { shortcut_ids: fd.getAll("shortcut_ids").map(Number) };
     else if (kind === "link") payload = { url: String(fd.get("url")).trim() };
     else if (kind === "folder") payload = { path: String(fd.get("path")).trim() };
     else if (kind === "note" || kind === "snippet") payload = { text: String(fd.get("text")) };
-    else if (kind === "countdown") payload = { date: fd.get("date") };
-    else if (kind === "clock") { payload = { city: fd.get("city"), tz: String(fd.get("tz")).trim() };
-      new Intl.DateTimeFormat("zh-CN",{timeZone:payload.tz}); }
+    else if (kind === "countdown") payload = { date: fd.get("date") || addDays(today(),7) };
+    else if (kind === "clock") { const [city,tz] = String(fd.get("city_tz")||"上海|Asia/Shanghai").split("|");
+      payload = { city, tz }; new Intl.DateTimeFormat("zh-CN",{timeZone:payload.tz}); }
     else if (kind === "weather") payload = { city: fd.get("city"), lat: Number(fd.get("lat")), lon: Number(fd.get("lon")) };
     else if (kind === "todo") payload = { items: String(fd.get("items")||"").split("\n").map((t)=>t.trim()).filter(Boolean).map((text)=>({text,done:false})) };
   } catch (_) { $("#card-form-error").textContent = "时区不合法，请填 IANA 时区如 Asia/Tokyo"; return; }
   guard(async () => {
     try {
-      await invoke("add_custom_card", { kind, title, payload: JSON.stringify(payload), col });
+      if (editingCardId) {
+        await invoke("update_custom_card", { id: editingCardId, title, payload: JSON.stringify(payload) });
+        await invoke("set_custom_card_col", { id: editingCardId, col });
+      } else {
+        await invoke("add_custom_card", { kind, title, payload: JSON.stringify(payload), col });
+      }
     } catch (err) { $("#card-form-error").textContent = String(err); return; }
-    $("#card-dialog").close(); toast("卡片已创建");
+    $("#card-dialog").close(); toast(editingCardId ? "卡片已保存" : "卡片已创建"); editingCardId = null;
     homeLayout = null; await loadHomeLayout(); renderHomeCards(); loadHome();
   });
 });
+
+
+// ---------- 日历卡（中栏）：按日统计 创建/完成/未完成 ----------
+let calCursor = null; // {y, m}
+async function renderCalendarCard() {
+  const body = cardBody("calendar");
+  if (!body) return;
+  const now = new Date();
+  if (!calCursor) calCursor = { y: now.getFullYear(), m: now.getMonth() + 1 };
+  const { y, m } = calCursor;
+  let stats = {};
+  try {
+    const rows = await invoke("calendar_stats", { year: y, month: m });
+    rows.forEach((r) => stats[r.date] = r);
+  } catch (_) {}
+  const first = new Date(y, m - 1, 1);
+  const startPad = (first.getDay() + 6) % 7; // 周一为首列
+  const daysInMonth = new Date(y, m, 0).getDate();
+  let cells = "";
+  for (let i = 0; i < startPad; i++) cells += '<div class="cal-cell empty-cell"></div>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const date = `${y}-${pad(m)}-${pad(d)}`;
+    const st = stats[date];
+    cells += `<button class="cal-cell ${date === today() ? "cal-today" : ""}" data-cal-date="${date}"
+      title="${date}：创建 ${st?.created||0} · 完成 ${st?.completed||0} · 未完成 ${st?.pending||0}">
+      <span class="cal-day">${d}</span>
+      ${st ? `<span class="cal-nums"><i class="n-created">${st.created}</i><i class="n-done">${st.completed}</i><i class="n-pending">${st.pending}</i></span>` : ""}
+    </button>`;
+  }
+  body.innerHTML = `
+    <div class="cal-head">
+      <button class="ghost" data-cal-prev="1">‹</button>
+      <strong>${y}年${m}月</strong>
+      <button class="ghost" data-cal-next="1">›</button>
+      <span class="sub">每格：<i class="n-created">创建</i> <i class="n-done">完成</i> <i class="n-pending">未完成</i></span>
+    </div>
+    <div class="cal-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+    <div class="cal-grid">${cells}</div>
+    <div class="cal-detail" id="cal-detail"><p class="sub">点日期看当天任务（按创建/完成/截止日期归集）</p></div>`;
+  body.querySelector("[data-cal-prev]").addEventListener("click", () => {
+    calCursor = m === 1 ? { y: y - 1, m: 12 } : { y, m: m - 1 }; renderCalendarCard();
+  });
+  body.querySelector("[data-cal-next]").addEventListener("click", () => {
+    calCursor = m === 12 ? { y: y + 1, m: 1 } : { y, m: m + 1 }; renderCalendarCard();
+  });
+  body.querySelectorAll("[data-cal-date]").forEach((b) =>
+    b.addEventListener("click", () => guard(async () => {
+      const date = b.dataset.calDate;
+      const tasks = await invoke("tasks_on_date", { date });
+      $("#cal-detail").innerHTML = `<strong>${date}</strong>` + (tasks.length
+        ? `<ul class="list">${tasks.map((t)=>`<li><span class="grow ${t.done?"done-text":""}">${esc(t.title)}</span><span class="sub">${t.done?"已完成":"未完成"}</span></li>`).join("")}</ul>`
+        : '<p class="sub">当天没有任务</p>');
+    })));
+}
 
 // ---------- 日期天气卡（真实日期+农历；天气手动刷新+缓存） ----------
 const LUNAR_INFO = [0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
