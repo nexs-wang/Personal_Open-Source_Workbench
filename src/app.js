@@ -558,7 +558,7 @@ const CARD_FIELDS = {
   apps: () => shortcutsCache.length ? shortcutsCache.map((sc)=>
     `<label class="check-row"><input type="checkbox" name="shortcut_ids" value="${sc.id}"> ${esc(sc.name)}</label>`).join("")
     : '<p class="sub">还没有软件，先在快捷入口添加软件</p>',
-  link: () => `<label>链接 URL <input name="url" required placeholder="https://example.com"></label>`,
+  link: () => `<label>链接地址 <span class="url-row"><select name="protocol" aria-label="协议"><option value="https" selected>https://</option><option value="http">http://</option></select><input name="url" required placeholder="example.com"></span></label>`,
   folder: () => `<label>文件夹路径 <input name="path" required placeholder="/Users/你/Documents"></label>`,
   note: () => `<label>便签内容 <textarea name="text" required rows="4"></textarea></label>`,
   countdown: () => `<label>目标日期（默认 7 天后） <input name="date" type="date" value="${addDays(today(),7)}"></label>`,
@@ -569,6 +569,16 @@ const CARD_FIELDS = {
   snippet: () => `<label>文本内容 <textarea name="text" required rows="4"></textarea></label>`,
   todo: () => `<label>初始待办（一行一条，可空） <textarea name="items" rows="3"></textarea></label>`,
 };
+function splitCardUrl(url) {
+  const m = String(url || "").match(/^(https?):\/\/(.*)$/i);
+  return m ? { protocol: m[1].toLowerCase(), address: m[2] }
+           : { protocol: "https", address: String(url || "") };
+}
+function buildCardUrl(protocol, address) {
+  const p = protocol === "http" ? "http" : "https";
+  const a = String(address || "").trim().replace(/^https?:\/\//i, "");
+  return `${p}://${a}`;
+}
 function refreshCardFields() {
   const kind = $("#card-kind").value;
   $("#card-fields").innerHTML = CARD_FIELDS[kind]();
@@ -578,6 +588,7 @@ let editingCardId = null;
 $("#create-card-btn").addEventListener("click", () => {
   editingCardId = null; $("#card-form").reset(); $("#card-kind").disabled = false;
   document.querySelector("#card-dialog h2").textContent = "创建卡片";
+  $("#card-submit").textContent = "创建";
   refreshCardFields(); $("#card-dialog").showModal();
 });
 function openEditCard(c) {
@@ -586,10 +597,12 @@ function openEditCard(c) {
   $("#card-kind").value = c.kind; $("#card-kind").disabled = true;
   form.elements.title.value = c.title; form.elements.col.value = c.col;
   document.querySelector("#card-dialog h2").textContent = "编辑卡片";
+  $("#card-submit").textContent = "保存";
   refreshCardFields();
   const p = parsePayload(c);
   const set = (name, v) => { const el = form.elements[name]; if (el && v != null) el.value = v; };
-  set("url", p.url); set("path", p.path); set("text", p.text); set("date", p.date);
+  if (c.kind === "link") { const u = splitCardUrl(p.url); set("protocol", u.protocol); set("url", u.address); }
+  set("path", p.path); set("text", p.text); set("date", p.date);
   set("city", p.city); set("lat", p.lat); set("lon", p.lon);
   if (c.kind === "clock") set("city_tz", `${p.city}|${p.tz}`);
   if (c.kind === "todo") set("items", (p.items||[]).map((i)=>i.text).join("\n"));
@@ -602,7 +615,7 @@ $("#card-cancel").addEventListener("click", () => $("#card-dialog").close());
 $("#card-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const kind = fd.get("kind");
+  const kind = $("#card-kind").value; // 编辑时类型下拉 disabled，FormData 不含 disabled 控件，不能用 fd.get("kind")
   const DEFAULT_TITLES = {apps:"软件快捷方式",link:"网页链接",folder:"文件夹",note:"备忘便签",
     countdown:"倒计时",clock:"时钟",weather:"天气",snippet:"文本片段",todo:"迷你待办"};
   const title = String(fd.get("title")||"").trim() || DEFAULT_TITLES[kind] || "卡片";
@@ -610,7 +623,7 @@ $("#card-form").addEventListener("submit", (e) => {
   let payload = {};
   try {
     if (kind === "apps") payload = { shortcut_ids: fd.getAll("shortcut_ids").map(Number) };
-    else if (kind === "link") payload = { url: String(fd.get("url")).trim() };
+    else if (kind === "link") payload = { url: buildCardUrl(fd.get("protocol"), fd.get("url")) };
     else if (kind === "folder") payload = { path: String(fd.get("path")).trim() };
     else if (kind === "note" || kind === "snippet") payload = { text: String(fd.get("text")) };
     else if (kind === "countdown") payload = { date: fd.get("date") || addDays(today(),7) };
