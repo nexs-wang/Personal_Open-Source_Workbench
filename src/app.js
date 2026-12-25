@@ -214,80 +214,126 @@ function homeCardEl(id) {
   return el;
 }
 
-// Pointer 拖拽：同栏内排序（占位框只在所属栏内移动）
+// Pointer 拖拽：跨栏排序。move/up/cancel 挂 window（拖拽卡 pointer-events:none，
+// 挂卡片自身在捕获失效时永远收不到松手——曾导致卡住）；Esc/blur/cancel 兜底清理。
 let suppressClickUntil = 0;
+let activeDrag = null; // { finish(commit) } 拖拽中禁止全量重渲染
+let pendingRenderHome = false;
 function attachPointerDrag(el, id) {
   el.addEventListener("pointerdown", (e) => {
+    if (activeDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (e.target.closest("input,select,textarea,a,label,.pager,.tile,.app-del,.recent-row,.task-check,.star-btn")) return;
     if (e.target.closest("button") && !e.target.closest(".drag-handle")) return;
     const colEl = el.closest(".col-cards");
     if (!colEl) return;
+    const pointerId = e.pointerId;
     const startX = e.clientX, startY = e.clientY;
     const rect = el.getBoundingClientRect();
-    let dragging = false, placeholder = null;
-    const onMove = (ev) => {
-      if (!dragging) {
-        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
-        dragging = true;
-        placeholder = document.createElement("div");
-        placeholder.className = "card home-card drag-placeholder";
-        placeholder.style.height = rect.height + "px";
-        el.after(placeholder);
-        el.classList.add("dragging");
-        el.style.width = rect.width + "px";
-        el.style.left = rect.left + "px";
-        el.style.top = rect.top + "px";
-        try { el.setPointerCapture(ev.pointerId); } catch (_) {}
-      }
-      ev.preventDefault();
-      el.style.left = (rect.left + ev.clientX - startX) + "px";
-      el.style.top = (rect.top + ev.clientY - startY) + "px";
-      // 跨栏：按指针 x 找目标栏（最近的栏），栏内按 y 定落位
-      let targetCol = colEl, best = Infinity;
-      document.querySelectorAll(".col-cards").forEach((c) => {
-        const r = c.getBoundingClientRect();
-        const dx = ev.clientX < r.left ? r.left - ev.clientX : ev.clientX > r.right ? ev.clientX - r.right : 0;
-        if (dx < best) { best = dx; targetCol = c; }
-      });
-      const siblings = [...targetCol.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
-      let placed = false;
-      for (const sib of siblings) {
-        const r = sib.getBoundingClientRect();
-        if (ev.clientY < r.top + r.height / 2) { targetCol.insertBefore(placeholder, sib); placed = true; break; }
-      }
-      if (!placed) targetCol.appendChild(placeholder);
-    };
-    const onUp = async () => {
-      el.removeEventListener("pointermove", onMove);
-      el.removeEventListener("pointerup", onUp);
-      el.removeEventListener("pointercancel", onUp);
-      if (!dragging) return;
-      suppressClickUntil = Date.now() + 250;
-      placeholder.replaceWith(el);
+    const origParent = colEl, origNext = el.nextElementSibling;
+    let dragging = false, placeholder = null, finished = false;
+
+    const cleanupDom = () => {
       el.classList.remove("dragging");
       el.style.width = el.style.left = el.style.top = "";
-      document.querySelectorAll(".col-cards").forEach((c) => {
-        homeLayout[c.dataset.col] = [...c.querySelectorAll(".home-card")]
-          .map((x) => x.dataset.cardId).filter(Boolean);
-      });
-      await saveHomeLayout();
-      if (id.startsWith("custom-")) {
-        const newCol = el.closest(".col-cards")?.dataset.col;
-        const card = customCards.find((c) => "custom-" + c.id === id);
-        if (card && newCol && card.col !== newCol) {
-          card.col = newCol;
-          try { await invoke("set_custom_card_col", { id: card.id, col: newCol }); } catch (_) {}
+      document.body.classList.remove("card-dragging");
+      if (placeholder) { placeholder.remove(); placeholder = null; }
+    };
+    const finish = (commit) => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onKey, true);
+      if (activeDrag && activeDrag.el === el) activeDrag = null;
+      if (!dragging) {
+        if (pendingRenderHome) { pendingRenderHome = false; renderHomeCards(); loadHome(); }
+        return;
+      }
+      suppressClickUntil = Date.now() + 250;
+      try {
+        if (commit && placeholder && placeholder.isConnected) placeholder.replaceWith(el);
+        else if (commit && !el.isConnected) origParent.appendChild(el);
+        else if (!commit) {
+          if (origNext && origNext.isConnected && origNext.parentElement === origParent)
+            origParent.insertBefore(el, origNext);
+          else origParent.appendChild(el);
+        }
+      } catch (_) {
+        if (!el.isConnected) { try { origParent.appendChild(el); } catch (_) {} }
+      } finally {
+        cleanupDom();
+      }
+      if (commit) {
+        document.querySelectorAll(".col-cards").forEach((c) => {
+          homeLayout[c.dataset.col] = [...c.querySelectorAll(".home-card")]
+            .map((x) => x.dataset.cardId).filter(Boolean);
+        });
+        saveHomeLayout();
+        if (id.startsWith("custom-")) {
+          const newCol = el.closest(".col-cards")?.dataset.col;
+          const card = customCards.find((c) => "custom-" + c.id === id);
+          if (card && newCol && card.col !== newCol) {
+            card.col = newCol;
+            invoke("set_custom_card_col", { id: card.id, col: newCol }).catch(() => {});
+          }
         }
       }
+      if (pendingRenderHome) { pendingRenderHome = false; renderHomeCards(); loadHome(); }
     };
-    el.addEventListener("pointermove", onMove);
-    el.addEventListener("pointerup", onUp);
-    el.addEventListener("pointercancel", onUp);
+    const onMove = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (!dragging) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+          dragging = true;
+          placeholder = document.createElement("div");
+          placeholder.className = "card home-card drag-placeholder";
+          placeholder.style.height = rect.height + "px";
+          el.after(placeholder);
+          el.classList.add("dragging");
+          document.body.classList.add("card-dragging");
+          el.style.width = rect.width + "px";
+          el.style.left = rect.left + "px";
+          el.style.top = rect.top + "px";
+          try { el.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+        ev.preventDefault();
+        el.style.left = (rect.left + ev.clientX - startX) + "px";
+        el.style.top = (rect.top + ev.clientY - startY) + "px";
+        // 跨栏：按指针 x 找目标栏（最近的栏），栏内按 y 定落位；栏外松手也落最近栏
+        let targetCol = colEl, best = Infinity;
+        document.querySelectorAll(".col-cards").forEach((c) => {
+          const r = c.getBoundingClientRect();
+          const dx = ev.clientX < r.left ? r.left - ev.clientX : ev.clientX > r.right ? ev.clientX - r.right : 0;
+          if (dx < best) { best = dx; targetCol = c; }
+        });
+        const siblings = [...targetCol.querySelectorAll(".home-card:not(.dragging):not(.drag-placeholder)")];
+        let placed = false;
+        for (const sib of siblings) {
+          const r = sib.getBoundingClientRect();
+          if (ev.clientY < r.top + r.height / 2) { targetCol.insertBefore(placeholder, sib); placed = true; break; }
+        }
+        if (!placed) targetCol.appendChild(placeholder);
+      } catch (_) { finish(false); }
+    };
+    const onUp = (ev) => { if (ev.pointerId === pointerId) finish(true); };
+    const onCancel = (ev) => { if (ev.pointerId === pointerId) finish(false); };
+    const onBlur = () => finish(false);
+    const onKey = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); finish(false); } };
+    activeDrag = { el, finish };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onKey, true);
   });
 }
 let clockTimers = [];
 function renderHomeCards() {
+  if (activeDrag) { pendingRenderHome = true; return; } // 拖拽中重渲染会销毁拖拽元素，延后到落位后
   clockTimers.forEach(clearInterval); clockTimers = [];
   for (const col of Object.keys(HOME_COLS)) {
     const wrap = document.querySelector(`.col-cards[data-col="${col}"]`);
