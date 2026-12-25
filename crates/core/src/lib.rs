@@ -218,7 +218,6 @@ CREATE TABLE IF NOT EXISTS records(
   task_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_records_task_id ON records(task_id) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(date DESC, id DESC);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shortcuts(
