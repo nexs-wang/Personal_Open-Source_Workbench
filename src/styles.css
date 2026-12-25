@@ -300,9 +300,12 @@ body.card-dragging { cursor: grabbing; user-select: none; -webkit-user-select: n
 .n-created { color:#2563eb; } .n-done { color:#059669; } .n-pending { color:#d97706; }
 .cal-detail { margin-top:10px; }
 
+body.has-bg { background-size:cover; background-position:center center;
+  background-repeat:no-repeat; background-attachment:fixed; }
 body.has-bg .card:not(.weather-card):not(.profile-card) { background:rgba(255,255,255,var(--card-alpha,.88)); }
 body.has-bg .home-card:not(.weather-card) { background:rgba(255,255,255,var(--card-alpha,.88)); }
-#bg-preview { max-width:100%; border-radius:12px; margin-top:10px; display:none; }
+#bg-preview { max-width:100%; max-height:220px; object-fit:cover; object-position:center;
+  border-radius:12px; margin:10px auto 0; display:none; }
 
 /* 卡片外观：透明度只改底色 alpha（--card-alpha），文字不透明；大小三档。
    三档都占满栏宽：小号靠紧凑内边距/字号/间距收紧高度，同列卡片随之跟随上移，

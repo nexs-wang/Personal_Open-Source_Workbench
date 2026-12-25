@@ -68,6 +68,13 @@ ok("首页换背景按钮", html.includes('id="bg-change-btn"') && html.includes
 ok("设置页更换图片", html.includes("更换图片") && html.includes('id="bg-file"'));
 ok("换背景直接替换并预览", app.includes("handleBgFile") && app.includes("直接替换旧图并预览"));
 ok("同图可重选", app.includes('e.target.value = ""; // 清空以便再次选同一张图'));
+// 背景图自动缩进居中：逐项设置 cover/center，不用多层简写（WKWebView 解析不可靠）
+ok("背景cover居中逐项设置", app.includes('body.style.backgroundSize = "cover, cover"')
+  && app.includes('body.style.backgroundPosition = "center center, center center"')
+  && !app.includes("center/cover fixed"));
+ok("背景CSS兜底cover居中", /body\.has-bg \{ background-size:cover; background-position:center/.test(css));
+ok("背景EXIF方向解码", app.includes('imageOrientation: "from-image"'));
+ok("背景预览缩进居中", css.includes("object-fit:cover") && css.includes("margin:10px auto 0"));
 // 16 卡片透明度：全局+每卡，纯函数实测钳制/清洗
 const styleSrc = app.slice(app.indexOf("function clampOpacity"), app.indexOf("async function loadCardStyle"));
 const { clampOpacity, sanitizeCardStyle } = new Function(styleSrc + "; return { clampOpacity, sanitizeCardStyle };")();

@@ -1271,13 +1271,21 @@ window.addEventListener("DOMContentLoaded", () => {
 
 // ---------- 背景图 ----------
 function applyBackground(dataUrl) {
+  const body = document.body;
   if (dataUrl) {
-    document.body.classList.add("has-bg");
-    document.body.style.background =
-      `linear-gradient(rgba(232,242,253,.45),rgba(232,242,253,.45)), url("${dataUrl}") center/cover fixed no-repeat`;
+    body.classList.add("has-bg");
+    // 不用 background 简写：WKWebView 对多层简写里 position/size/attachment 的解析不可靠，
+    // 曾导致背景图不缩放不居中。逐项设置，cover 按比例铺满裁切、center 居中，窗口缩放自动适配。
+    body.style.backgroundImage =
+      `linear-gradient(rgba(232,242,253,.45),rgba(232,242,253,.45)), url("${dataUrl}")`;
+    body.style.backgroundSize = "cover, cover";
+    body.style.backgroundPosition = "center center, center center";
+    body.style.backgroundRepeat = "no-repeat, no-repeat";
+    body.style.backgroundAttachment = "fixed, fixed";
   } else {
-    document.body.classList.remove("has-bg");
-    document.body.style.background = "";
+    body.classList.remove("has-bg");
+    body.style.backgroundImage = body.style.backgroundSize = body.style.backgroundPosition =
+      body.style.backgroundRepeat = body.style.backgroundAttachment = "";
   }
   const prev = $("#bg-preview");
   if (prev) { prev.src = dataUrl || ""; prev.style.display = dataUrl ? "block" : "none"; }
@@ -1288,7 +1296,10 @@ async function loadBackground() {
 async function handleBgFile(file) {
   if (!file) return;
   if (file.size > 20 * 1024 * 1024) { toast("图片太大了，请选 20MB 以内的"); return; }
-  const bmp = await createImageBitmap(file);
+  // 按 EXIF 方向解码，竖拍照片不会横躺/偏移；不支持该选项的环境回退默认解码
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch (_) { bmp = await createImageBitmap(file); }
   const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bmp.width * scale);
