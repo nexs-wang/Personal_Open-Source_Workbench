@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use workbench_core::{HomeData, Page, Profile, Shortcut, Store, Task, WeeklyReport, WorkRecord};
+use workbench_core::{HomeData, Page, Profile, Shortcut, CustomCard, Store, Task, WeeklyReport, WorkRecord};
 
 struct AppState {
     store: Store,
@@ -222,6 +222,48 @@ fn open_shortcut(state: State<AppState>, id: i64) -> CmdResult<()> {
     }
 }
 
+
+#[tauri::command]
+fn list_custom_cards(state: State<AppState>) -> CmdResult<Vec<CustomCard>> { state.store.list_custom_cards() }
+#[tauri::command]
+fn add_custom_card(state: State<AppState>, kind: String, title: String, payload: String, col: String) -> CmdResult<i64> {
+    if kind=="folder" {
+        let v: serde_json::Value = serde_json::from_str(&payload).map_err(|_| "数据格式错误".to_string())?;
+        let path = v.get("path").and_then(|x|x.as_str()).unwrap_or("");
+        if !std::path::Path::new(path).exists() { return Err(format!("路径不存在：{path}")); }
+    }
+    state.store.add_custom_card(&kind,&title,&payload,&col)
+}
+#[tauri::command]
+fn update_custom_card(state: State<AppState>, id: i64, title: String, payload: String) -> CmdResult<()> {
+    state.store.update_custom_card(id,&title,&payload)
+}
+#[tauri::command]
+fn delete_custom_card(state: State<AppState>, id: i64) -> CmdResult<()> { state.store.delete_custom_card(id) }
+fn open_external(target: &str) -> CmdResult<()> {
+    #[cfg(target_os="macos")]
+    let mut cmd={let mut c=std::process::Command::new("open");c.arg(target);c};
+    #[cfg(target_os="windows")]
+    let mut cmd={let mut c=std::process::Command::new("powershell");c.args(["-NoProfile","-Command","Start-Process -FilePath $env:WORKBENCH_TARGET"]).env("WORKBENCH_TARGET",target);c};
+    #[cfg(target_os="linux")]
+    let mut cmd={let mut c=std::process::Command::new("gio");c.args(["open",target]);c};
+    #[cfg(not(any(target_os="macos",target_os="windows",target_os="linux")))]
+    return Err("当前平台不支持打开".into());
+    #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+    { cmd.spawn().map_err(|e|format!("打开失败：{e}"))?; Ok(()) }
+}
+#[tauri::command]
+fn open_url(url: String) -> CmdResult<()> {
+    let u=url.trim();
+    if !(u.starts_with("https://")||u.starts_with("http://")) { return Err("只允许 http/https 链接".into()); }
+    open_external(u)
+}
+#[tauri::command]
+fn open_folder(path: String) -> CmdResult<()> {
+    if !std::path::Path::new(path.trim()).exists() { return Err(format!("路径不存在：{}",path.trim())); }
+    open_external(path.trim())
+}
+
 /// 本地数据库真实占用字节数（主文件 + WAL + SHM）
 #[tauri::command]
 fn db_size(state: State<AppState>) -> u64 {
@@ -267,7 +309,13 @@ pub fn run() {
             add_shortcut,
             delete_shortcut,
             open_shortcut,
-            db_size
+            db_size,
+            list_custom_cards,
+            add_custom_card,
+            update_custom_card,
+            delete_custom_card,
+            open_url,
+            open_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
