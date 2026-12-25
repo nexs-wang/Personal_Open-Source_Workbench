@@ -239,6 +239,9 @@ code { background: rgba(219,234,254,.8); padding: 2px 6px; border-radius: 6px; w
 .snippet-text { white-space:pre-wrap; word-break:break-all; background:rgba(219,234,254,.5);
   border-radius:12px; padding:12px; margin:0 0 10px; }
 #card-form-error { color:#dc2626; margin:0; }
+.url-row { display:flex; gap:6px; }
+.url-row select { flex:0 0 96px; }
+.url-row input { flex:1; min-width:0; }
 
 .card-edit { border:0; background:transparent; color:#94a3b8; font-size:14px; cursor:pointer; padding:2px 4px; }
 .card-edit:hover { color:#2563eb; }
