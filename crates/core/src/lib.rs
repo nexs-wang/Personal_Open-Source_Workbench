@@ -113,23 +113,10 @@ pub struct Page<T> {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct FeedItem {
-    pub kind: String, // task | record
-    pub id: i64,
-    pub title: String,
-    pub detail: String,
-    pub date: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct HomeData {
-    pub pending_tasks: Vec<Task>,
-    pub done_tasks: Vec<Task>,
-    pub today_records: Vec<WorkRecord>,
     pub week_tasks: Vec<Task>, // 本周（周一至周日）按 due_date 的全部任务，含已完成
     pub week_start: String,
     pub week_end: String,
-    pub feed: Page<FeedItem>,
 }
 
 /// 个人信息（存 settings 表 profile_* 键；头像为 data URL，≤512KB）
@@ -526,24 +513,6 @@ impl Store {
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn update_record(&self, id: i64, date: &str, project: &str, hours: f64, status: &str, content: &str) -> Result<()> {
-        parse_date(date)?;
-        if content.trim().is_empty() {
-            return Err("工作内容不能为空".into());
-        }
-        let status = if status == "doing" { "doing" } else { "done" };
-        let n = self.lock().execute(
-            "UPDATE records SET date=?1,project=?2,hours=?3,status=?4,content=?5 WHERE id=?6",
-            params![date, project.trim(), hours.max(0.0), status, content.trim(), id],
-        ).map_err(db_err)?;
-        if n == 0 { Err("记录不存在".into()) } else { Ok(()) }
-    }
-
-    pub fn delete_record(&self, id: i64) -> Result<()> {
-        self.lock().execute("DELETE FROM records WHERE id=?1", params![id]).map_err(db_err)?;
-        Ok(())
-    }
-
     fn query_records(&self, where_sql: &str, args: &[&dyn rusqlite::ToSql], limit: i64, offset: i64) -> Result<Vec<WorkRecord>> {
         let conn = self.lock();
         let sql = format!(
@@ -589,41 +558,16 @@ impl Store {
         self.query_tasks("WHERE due_date>=? AND due_date<=?", &[&from, &to], 10000, 0)
     }
 
-    // ----- 首页 / 信息流 -----
-    pub fn home(&self, today: &str, feed_page: i64, feed_size: i64) -> Result<HomeData> {
+    // ----- 首页 -----
+    pub fn home(&self, today: &str) -> Result<HomeData> {
         parse_date(today)?;
-        let pending_tasks = self.query_tasks("WHERE done=0", &[], 5, 0)?;
-        let done_tasks = self.query_tasks("WHERE done=1 AND substr(done_at,1,10)=?", &[&today], 5, 0)?;
-        let today_records = self.query_records("WHERE date=?", &[&today], 50, 0)?;
         // 本周任务列表：归属只看 due_date（周一至周日），勾选完成不改变归属周；
         // 无日期/上周遗留/下周任务不进本周，下周一自动进入新一周。
         let week_start = monday_of(today)?;
         let week_end = add_days(&week_start, 6)?;
         let week_tasks = self.query_tasks(
             "WHERE due_date>=? AND due_date<=?", &[&week_start, &week_end], 500, 0)?;
-        let feed_page = feed_page.max(1);
-        let feed_size = feed_size.clamp(1, 50);
-        let conn = self.lock();
-        let total: i64 = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM tasks)+(SELECT COUNT(*) FROM records)", [], |r| r.get(0),
-        ).map_err(db_err)?;
-        let mut stmt = conn.prepare(
-            "SELECT kind,id,title,detail,dt FROM (
-               SELECT 'record' AS kind, id, content AS title,
-                      project || ' · ' || hours || 'h · ' || status AS detail, date AS dt, created_at AS ts FROM records
-               UNION ALL
-               SELECT 'task', id, title,
-                      CASE done WHEN 1 THEN '已完成' ELSE '待完成' END, substr(updated_at,1,10), updated_at FROM tasks
-             ) ORDER BY ts DESC, id DESC LIMIT ?1 OFFSET ?2",
-        ).map_err(db_err)?;
-        let rows = stmt.query_map(params![feed_size, (feed_page - 1) * feed_size], |r| {
-            Ok(FeedItem { kind: r.get(0)?, id: r.get(1)?, title: r.get(2)?, detail: r.get(3)?, date: r.get(4)? })
-        }).map_err(db_err)?;
-        let items = rows.collect::<std::result::Result<_, _>>().map_err(db_err)?;
-        Ok(HomeData {
-            pending_tasks, done_tasks, today_records, week_tasks, week_start, week_end,
-            feed: Page { items, total, page: feed_page, page_size: feed_size },
-        })
+        Ok(HomeData { week_tasks, week_start, week_end })
     }
 
     // ----- 日期区间工作记录（替代周报） -----
@@ -1155,18 +1099,14 @@ mod tests {
     }
 
     #[test]
-    fn home_limits_and_feed_pagination() {
+    fn home_week_tasks_only() {
         let s = Store::open_memory().unwrap();
-        for i in 0..8 {
-            s.add_task(&format!("待办{i}"), "", 1, None).unwrap();
-        }
-        s.add_record("2026-12-24", "项目A", 1.0, "done", "今日工作").unwrap();
-        let h = s.home("2026-12-24", 1, 5).unwrap();
-        assert_eq!(h.pending_tasks.len(), 5);
-        assert_eq!(h.today_records.len(), 1);
-        assert_eq!(h.feed.total, 9);
-        assert_eq!(h.feed.items.len(), 5);
-        assert_eq!(s.home("2026-12-24", 2, 5).unwrap().feed.items.len(), 4);
+        s.add_task("本周", "", 1, Some("2026-12-24")).unwrap();
+        s.add_task("无日期", "", 1, None).unwrap();
+        let h = s.home("2026-12-24").unwrap();
+        assert_eq!(h.week_tasks.len(), 1);
+        assert_eq!(h.week_start, "2026-12-21");
+        assert_eq!(h.week_end, "2026-12-27");
     }
 
     #[test]
@@ -1292,7 +1232,7 @@ mod tests {
         s.add_task("周三任务", "", 1, Some("2026-12-23")).unwrap();
         // 周五视角与周日视角同一周；排序按 due_date 升序
         for today in ["2026-12-21", "2026-12-25", "2026-12-27"] {
-            let h = s.home(today, 1, 1).unwrap();
+            let h = s.home(today).unwrap();
             assert_eq!(h.week_start, "2026-12-21");
             assert_eq!(h.week_end, "2026-12-27");
             let titles: Vec<&str> = h.week_tasks.iter().map(|t| t.title.as_str()).collect();
@@ -1300,17 +1240,17 @@ mod tests {
         }
         // 勾选完成不改变归属周
         s.set_task_done(mon, true).unwrap();
-        let h = s.home("2026-12-25", 1, 1).unwrap();
+        let h = s.home("2026-12-25").unwrap();
         assert!(h.week_tasks.iter().any(|t| t.id == mon && t.done));
         // 日期改到下周即消失；下周一自动出现；改回本周立刻显示
         s.update_task(mon, "周一任务", "", 1, Some("2026-12-29")).unwrap();
-        assert!(!s.home("2026-12-25", 1, 1).unwrap().week_tasks.iter().any(|t| t.id == mon));
-        let h2 = s.home("2026-12-28", 1, 1).unwrap(); // 下周一
+        assert!(!s.home("2026-12-25").unwrap().week_tasks.iter().any(|t| t.id == mon));
+        let h2 = s.home("2026-12-28").unwrap(); // 下周一
         assert_eq!(h2.week_start, "2026-12-28");
         assert!(h2.week_tasks.iter().any(|t| t.id == next));
         assert!(h2.week_tasks.iter().any(|t| t.id == mon));
         s.update_task(mon, "周一任务", "", 1, Some("2026-12-26")).unwrap();
-        assert!(s.home("2026-12-25", 1, 1).unwrap().week_tasks.iter().any(|t| t.id == mon));
+        assert!(s.home("2026-12-25").unwrap().week_tasks.iter().any(|t| t.id == mon));
     }
 
     #[test]

@@ -425,4 +425,16 @@ ok("时钟隐藏时不刷新", app.includes('document.hidden || currentView !== 
 ok("任务页默认今天日期", app.includes("dueInput.value = today()")
   && app.includes('dueDate: fd.get("due_date") || today()'));
 
+// 任务16 去冗余：死代码删除与共用抽取（防回潮）
+const tauri = readFileSync(root+"src-tauri/src/lib.rs","utf8");
+ok("死清理注册表已删", !app.includes("onCleanup") && !app.includes("viewCleanups"));
+ok("未用CSS已删", !css.includes(".zone-toggle") && !css.includes(".weather-icon") && !css.includes(".card-section"));
+ok("未用命令已删", !tauri.includes("calendar_month") && !tauri.includes("fn list_records")
+  && !core.includes("fn update_record") && !core.includes("fn delete_record"));
+ok("home只查本周任务", core.includes("pub fn home(&self, today: &str)")
+  && !core.includes("FeedItem") && !app.includes("feedPage"));
+ok("settings读写共用", app.includes("const getSetting =")
+  && app.split('invoke("get_setting"').length === 2 && app.split('invoke("set_setting"').length === 2);
+ok("任务关联表单共用", app.includes("function syncLinkFields(form)") && app.includes("function readTaskLink(fd)"));
+
 console.log(`\nselftest: ${n} passed`);

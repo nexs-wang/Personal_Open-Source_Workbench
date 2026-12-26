@@ -21,8 +21,8 @@ fn main() {
     println!("写入 5000 任务 + 5000 记录: {:?}", t.elapsed());
 
     let t = Instant::now();
-    let h = s.home("2026-12-24", 1, 10).unwrap();
-    println!("首页查询(1万条数据): {:?} (feed total={})", t.elapsed(), h.feed.total);
+    let h = s.home("2026-12-24").unwrap();
+    println!("首页查询(1万条数据): {:?} (本周任务 {})", t.elapsed(), h.week_tasks.len());
 
     let t = Instant::now();
     let p = s.list_tasks(Some(false), "任务49", 1, 20).unwrap();

@@ -19,6 +19,14 @@ function toast(msg) {
 async function guard(fn) {
   try { return await fn(); } catch (e) { toast("出错：" + e); throw e; }
 }
+// settings 读写共用（原 20 处 invoke 散写）
+const getSetting = (key) => invoke("get_setting", { key });
+const setSetting = (key, value) => invoke("set_setting", { key, value });
+async function getSettingJson(key, fallback) {
+  try { const v = JSON.parse(await getSetting(key) || "null"); return v ?? fallback; }
+  catch (_) { return fallback; }
+}
+const setSettingJson = (key, value) => setSetting(key, JSON.stringify(value));
 
 const pad = (n) => String(n).padStart(2, "0");
 const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -31,17 +39,10 @@ const addDays = (dateStr, n) => {
 const PRI = ["低", "中", "高"];
 const priTag = (p) => `<span class="tag ${p === 2 ? "high" : p === 0 ? "low" : ""}">${PRI[p]}优先级</span>`;
 
-// ---------- 视图切换：离开视图时清理其定时器 ----------
+// ---------- 视图切换 ----------
 let currentView = "home";
-const viewCleanups = {}; // view -> [fn]
-function onCleanup(view, fn) { (viewCleanups[view] ||= []).push(fn); }
-function runCleanups(view) {
-  (viewCleanups[view] || []).forEach((fn) => { try { fn(); } catch (_) {} });
-  viewCleanups[view] = [];
-}
 const loaders = {};
 function showView(name) {
-  if (name !== currentView) runCleanups(currentView);
   currentView = name;
   document.querySelectorAll(".view").forEach((v) => { v.hidden = v.id !== "view-" + name; });
   if (typeof syncBgPreview === "function") syncBgPreview(); // 离开设置页释放背景预览解码
@@ -104,13 +105,13 @@ function sanitizeCardStyle(raw) {
   return out;
 }
 async function loadCardStyle() {
-  try { cardStyle = sanitizeCardStyle(JSON.parse(await invoke("get_setting", { key: "card_style_v1" }) || "{}")); }
+  try { cardStyle = sanitizeCardStyle(await getSettingJson("card_style_v1", {})); }
   catch (_) { cardStyle = sanitizeCardStyle(cardStyle); }
   applyGlobalOpacity();
   return cardStyle;
 }
 async function saveCardStyle() {
-  try { await invoke("set_setting", { key: "card_style_v1", value: JSON.stringify(cardStyle) }); return true; }
+  try { await setSettingJson("card_style_v1", cardStyle); return true; }
   catch (_) { return false; }
 }
 function applyGlobalOpacity() {
@@ -162,12 +163,12 @@ async function loadHomeLayout() {
   await loadCustomCards();
   await loadCardStyle();
   let saved = {};
-  try { saved = JSON.parse(await invoke("get_setting", { key: "home_layout_v2" }) || "{}"); } catch (_) {}
+  try { saved = await getSettingJson("home_layout_v2", {}); } catch (_) {}
   homeLayout = mergeHomeLayout(saved, HOME_COLS, customCards);
   return homeLayout;
 }
 async function saveHomeLayout() {
-  try { await invoke("set_setting", { key: "home_layout_v2", value: JSON.stringify(homeLayout) }); }
+  try { await setSettingJson("home_layout_v2", homeLayout); }
   catch (_) { /* 浏览器预览无后端时仅本次会话生效 */ }
 }
 function avatarHtml(el, profile) {
@@ -494,20 +495,24 @@ function taskEditFormHtml(t) {
     <button type="button" class="ghost" data-task-edit-cancel>取消</button></span>
   </form>`;
 }
+// 任务关联字段显隐/读取（新建与编辑表单共用）
+function syncLinkFields(form) {
+  const kind = form.elements.link_kind.value;
+  form.elements.link_target_text.hidden = !(kind === "url" || kind === "folder");
+  form.elements.link_target_note.hidden = kind !== "note";
+}
+function readTaskLink(fd) {
+  const kind = fd.get("link_kind") || "";
+  return validateTaskLink(kind, kind === "note" ? fd.get("link_target_note") : fd.get("link_target_text"));
+}
 function bindTaskEditForm(form, t, reload) {
-  const kindSel = form.elements.link_kind;
-  const syncLinkFields = () => {
-    form.elements.link_target_text.hidden = !(kindSel.value === "url" || kindSel.value === "folder");
-    form.elements.link_target_note.hidden = kindSel.value !== "note";
-  };
-  kindSel.addEventListener("change", syncLinkFields); syncLinkFields();
+  form.elements.link_kind.addEventListener("change", () => syncLinkFields(form));
+  syncLinkFields(form);
   form.querySelector("[data-task-edit-cancel]").addEventListener("click", () => form.remove());
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const linkKind = fd.get("link_kind") || "";
-    const rawTarget = linkKind === "note" ? fd.get("link_target_note") : fd.get("link_target_text");
-    const v = validateTaskLink(linkKind, rawTarget);
+    const v = readTaskLink(fd);
     if (v.error) { toast(v.error); return; }
     guard(async () => {
       await invoke("update_task", { id: t.id, title: fd.get("title"), notes: fd.get("notes") || "",
@@ -552,7 +557,7 @@ async function loadHome() {
   renderWeatherCard();
   let h;
   try {
-    h = await invoke("home", { today: today(), feedPage: 1, feedSize: 1 });
+    h = await invoke("home", { today: today() });
     shortcutsCache = await invoke("list_shortcuts");
   } catch (_) {
     document.querySelectorAll(".col-cards .card-body").forEach((b) => {
@@ -898,13 +903,13 @@ function renderCustomCards() {
       body.innerHTML = `<div class="weather-now"><span class="weather-temp" data-wtemp>--°C</span></div>
         <div class="sub">${esc(p.city||"")} · 点刷新获取</div>
         <button class="ghost" data-wrefresh="1">↻ 刷新天气</button>`;
-      invoke("get_setting",{key:cacheKey}).then((v)=>{ const w=JSON.parse(v||"null");
+      getSettingJson(cacheKey, null).then((w)=>{
         if (w) body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
           + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : ""); }).catch(()=>{});
       body.querySelector("[data-wrefresh]").addEventListener("click", () => guard(async () => {
         const w = await fetchCityWeather({ name: p.city || "", lat: p.lat, lon: p.lon });
         if (!w) throw new Error("天气获取失败");
-        await invoke("set_setting",{key:cacheKey,value:JSON.stringify(w)});
+        await setSettingJson(cacheKey, w);
         body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
           + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : "");
       }));
@@ -1348,7 +1353,7 @@ async function searchGeocoding(name) {
 let weatherCities = null;
 async function loadWeatherCities() {
   let raw = null;
-  try { raw = await invoke("get_setting", { key: "weather_cities_v1" }); } catch (_) {}
+  try { raw = await getSetting("weather_cities_v1"); } catch (_) {}
   if (raw != null) {
     try { weatherCities = sanitizeWeatherCities(JSON.parse(raw)); }
     catch (_) { weatherCities = []; }
@@ -1356,9 +1361,9 @@ async function loadWeatherCities() {
   }
   let legacy = { name: "上海", lat: 31.2304, lon: 121.4737 };
   try {
-    legacy = { name: (await invoke("get_setting", { key: "weather_city" })) || "上海",
-      lat: parseFloat(await invoke("get_setting", { key: "weather_lat" })) || 31.2304,
-      lon: parseFloat(await invoke("get_setting", { key: "weather_lon" })) || 121.4737 };
+    legacy = { name: (await getSetting("weather_city")) || "上海",
+      lat: parseFloat(await getSetting("weather_lat")) || 31.2304,
+      lon: parseFloat(await getSetting("weather_lon")) || 121.4737 };
   } catch (_) {}
   weatherCities = sanitizeWeatherCities(null, legacy);
   await saveWeatherCities(); // 迁移落盘，旧键保留兼容
@@ -1366,20 +1371,20 @@ async function loadWeatherCities() {
 }
 async function saveWeatherCities() {
   try {
-    await invoke("set_setting", { key: "weather_cities_v1", value: JSON.stringify(weatherCities) });
+    await setSettingJson("weather_cities_v1", weatherCities);
     const first = weatherCities[0]; // 同步旧单城市键，降级旧版不丢
     if (first) {
-      await invoke("set_setting", { key: "weather_city", value: first.name });
-      await invoke("set_setting", { key: "weather_lat", value: String(first.lat) });
-      await invoke("set_setting", { key: "weather_lon", value: String(first.lon) });
+      await setSetting("weather_city", first.name);
+      await setSetting("weather_lat", String(first.lat));
+      await setSetting("weather_lon", String(first.lon));
     }
   } catch (_) {}
 }
 async function loadWeatherCache() {
   try {
-    const v2 = JSON.parse(await invoke("get_setting", { key: "weather_cache_v2" }) || "null");
+    const v2 = await getSettingJson("weather_cache_v2", null);
     if (v2 && Array.isArray(v2.items)) return v2;
-    const old = JSON.parse(await invoke("get_setting", { key: "weather_cache" }) || "null");
+    const old = await getSettingJson("weather_cache", null);
     if (old && typeof old.temp === "number" && weatherCities?.[0])
       return { at: old.at || "", items: [{ name: weatherCities[0].name, temp: old.temp, code: old.code }] };
   } catch (_) {}
@@ -1445,7 +1450,7 @@ async function refreshWeather(onlyIndex = null) {
   }
   const cache = { at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00",
     items: weatherCities.map((c) => merged.get(c.name)).filter((i) => i && typeof i.temp === "number") };
-  try { await invoke("set_setting", { key: "weather_cache_v2", value: JSON.stringify(cache) }); } catch (_) {}
+  try { await setSettingJson("weather_cache_v2", cache); } catch (_) {}
   toast(onlyIndex == null ? `已更新 ${okCount}/${weatherCities.length} 个城市天气`
     : `${targets[0].name}天气已更新`);
   renderWeatherCard();
@@ -1581,10 +1586,8 @@ async function loadTasks() {
 function syncTaskFormLinkFields() {
   const form = $("#task-form");
   if (!form) return;
-  const kind = form.elements.link_kind.value;
-  form.elements.link_target_text.hidden = !(kind === "url" || kind === "folder");
+  syncLinkFields(form);
   const noteSel = form.elements.link_target_note;
-  noteSel.hidden = kind !== "note";
   const notes = customCards.filter((c) => c.kind === "note");
   const cur = noteSel.value;
   noteSel.innerHTML = '<option value="">选择便签卡…</option>' +
@@ -1595,9 +1598,7 @@ $("#task-form").elements.link_kind.addEventListener("change", syncTaskFormLinkFi
 $("#task-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const linkKind = fd.get("link_kind") || ""; // 关联可选：不选直接保存
-  const v = validateTaskLink(linkKind,
-    linkKind === "note" ? fd.get("link_target_note") : fd.get("link_target_text"));
+  const v = readTaskLink(fd); // 关联可选：不选直接保存
   if (v.error) { toast(v.error); return; }
   guard(async () => {
     await invoke("add_task", {
@@ -1803,7 +1804,7 @@ function syncBgPreview() {
   prev.style.display = show ? "block" : "none";
 }
 async function loadBackground() {
-  try { applyBackground(await invoke("get_setting", { key: "bg_image" })); } catch (_) {}
+  try { applyBackground(await getSetting("bg_image")); } catch (_) {}
 }
 const BG_MAX_EDGE = 2560; // 最长边上限，提高清晰度（旧 1920）
 const BG_QUALITY = 0.92; // JPEG 质量（旧 0.82）
@@ -1832,7 +1833,7 @@ async function handleBgFile(file) {
   }
   bmp.close?.(); // 释放原图解码位图，不等 GC
   if (dataUrl.length > BG_MAX_DATAURL) { toast("压缩后仍过大，换一张图试试"); return; }
-  await invoke("set_setting", { key: "bg_image", value: dataUrl });
+  await setSetting("bg_image", dataUrl);
   applyBackground(dataUrl); // 直接替换旧图并预览
   toast(reduced ? "背景图已更换（图片较大，已自适应压缩）" : "背景图已更换");
 }
@@ -1844,7 +1845,7 @@ for (const id of ["bg-file", "bg-file-home"])
   }));
 $("#bg-change-btn")?.addEventListener("click", () => $("#bg-file-home")?.click());
 $("#bg-remove")?.addEventListener("click", () => guard(async () => {
-  await invoke("set_setting", { key: "bg_image", value: "" });
+  await setSetting("bg_image", "");
   applyBackground("");
   toast("已恢复默认背景");
 }));
