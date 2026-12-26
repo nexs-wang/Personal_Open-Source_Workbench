@@ -314,8 +314,13 @@ impl Store {
                 }
             }
             "folder" => {
-                if !(target.starts_with('/') || target.starts_with("~/")) {
-                    return Err("关联文件夹须为绝对路径（/ 或 ~/ 开头）".into());
+                // Unix 绝对路径 / ~/，或 Windows 盘符 C:\\ C:/ 与 UNC \\\\server\\share
+                let b = target.as_bytes();
+                let win_abs = (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':'
+                    && (b[2] == b'\\' || b[2] == b'/'))
+                    || target.starts_with("\\\\");
+                if !(target.starts_with('/') || target.starts_with("~/") || win_abs) {
+                    return Err("关联文件夹须为绝对路径".into());
                 }
             }
             "note" => {
@@ -1265,6 +1270,7 @@ mod tests {
         // 非法关联拒绝
         assert!(s.add_task_with_link("x", "", 1, None, Some("url"), Some("javascript:alert(1)")).is_err());
         assert!(s.add_task_with_link("x", "", 1, None, Some("folder"), Some("relative/path")).is_err());
+        assert!(s.add_task_with_link("win文件夹", "", 1, None, Some("folder"), Some(r"C:\Users\me\proj")).is_ok());
         assert!(s.add_task_with_link("x", "", 1, None, Some("note"), Some("99999")).is_err());
         assert!(s.add_task_with_link("x", "", 1, None, Some("bogus"), Some("y")).is_err());
         // 便签卡关联：事后添加 -> 修改 -> 移除

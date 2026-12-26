@@ -6,7 +6,7 @@
 
 - **技术栈**：Tauri 2 + 系统 WebView（不捆绑浏览器内核），前端原生 HTML/CSS/JS（零框架、零构建工具），Rust 核心逻辑，SQLite 本地数据库。
 - **数据全本地**：无账号、无遥测、无后台守护、无开机自启、无常驻连接。
-- **优先平台**：macOS 桌面端（CI 在 `macos-latest` 上构建 `.app` / `.dmg`）；Windows / Linux 可用同一套代码构建。
+- **优先平台**：v0.0.1 三端包：macOS（CI `macos-26-intel` 构建 `.app` / `.dmg`）、Windows（NSIS `.exe`）、Linux（`.deb`）；Win/Linux 未真机验证。
 
 ## 功能
 
@@ -29,7 +29,7 @@ crates/core/     纯业务逻辑 + SQLite 数据层（不依赖 Tauri，可独�
 src-tauri/       Tauri 2 命令层（薄封装 core）+ 窗口/打包配置
 src/             前端静态文件（index.html / styles.css / app.js），无构建步骤
 scripts/         图标生成（仓库不提交二进制）、macOS 性能测量脚本
-.github/         CI：core 测试 + macOS 构建
+.github/         CI：core 测试 + macOS/Windows/Linux 三端构建（main/dev）
 ```
 
 日期计算（周一、跨月）用民用历算法自实现，不引入日期库。SQLite 启用 WAL、常用查询建索引、列表一律分页、只查必要字段。
@@ -118,7 +118,7 @@ SQLite 数据库位于系统应用数据目录下的 `workbench.db`（macOS：`~
 - iOS / Android 未构建：Tauri 2 工程结构可扩展，但需对应平台工具链与签名，后续再做。
 - 应用未签名（见上）。
 
-构建产物在 GitHub Actions 的 macOS 构建 artifact（`personal-workbench-macos`）中下载。
+构建产物在 GitHub Actions artifact 下载：`personal-workbench-macos` / `personal-workbench-windows` / `personal-workbench-linux`。
 
 ## 许可证
 
