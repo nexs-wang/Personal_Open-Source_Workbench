@@ -4,7 +4,7 @@
 
 A small desktop workbench app: manage this week's tasks, log your work, check the weather, and keep your everyday apps and links at hand. All data stays on your machine — no account, no telemetry.
 
-> Download: v0.0.1 installers for macOS, Windows, and Linux will be published on [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases) (release in preparation). You can also grab CI artifacts named `personal-workbench-macos` / `personal-workbench-windows` / `personal-workbench-linux` from GitHub Actions.
+> Download: v0.0.1 installers for macOS, Windows, and Linux are available on [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases/tag/v0.0.1). Download the installer for your platform from that release.
 
 ## Installation
 
