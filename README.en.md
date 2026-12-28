@@ -11,10 +11,13 @@ A small desktop workbench app: manage this week's tasks, log your work, check th
 ### macOS
 
 1. Download the `.dmg`, open it, and drag the app into Applications.
-2. The app is not signed or notarized by Apple. If Gatekeeper blocks the first launch, right-click the app in Finder → Open → Open again, or run:
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/个人工作台.app"
-   ```
+2. The app is only ad-hoc signed, not signed or notarized by Apple, so Gatekeeper blocks the first launch. Use any one of these once:
+   - Right-click (or Control-click) the app in Finder → Open → Open again in the dialog.
+   - If there is no Open option or it is still blocked (common on macOS 15 and later): try opening it once, then go to System Settings → Privacy & Security, find the blocked-app notice for this app near the bottom, click "Open Anyway", confirm with your password, then click Open.
+   - Or remove the quarantine flag in Terminal, then open it normally:
+     ```bash
+     xattr -dr com.apple.quarantine "/Applications/个人工作台.app"
+     ```
 
 ### Windows
 

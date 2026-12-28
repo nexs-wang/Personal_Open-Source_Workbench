@@ -11,10 +11,13 @@
 ### macOS
 
 1. 下载 `.dmg`，打开后把「个人工作台」拖到「应用程序」。
-2. 应用未做 Apple 签名与公证，首次打开若被拦截：在 Finder 里右键应用 →「打开」→ 再点「打开」；或在终端执行：
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/个人工作台.app"
-   ```
+2. 应用只有 ad-hoc 签名，未做 Apple 开发者签名与公证，首次打开会被 Gatekeeper 拦截，按顺序任选一种放行（只需做一次）：
+   - 在 Finder 里右键（或 Control+点按）「个人工作台」→「打开」→ 弹窗里再点「打开」。
+   - 若右键菜单没有「打开」或仍被拦截（macOS 15 及更新版本常见）：先双击打开一次被拦截后，进「系统设置」→「隐私与安全性」，在页面下方找到「个人工作台」被阻止的提示，点「仍要打开」→ 输入密码确认 → 再点「打开」。
+   - 或在终端执行下面命令去掉隔离标记后正常双击打开：
+     ```bash
+     xattr -dr com.apple.quarantine "/Applications/个人工作台.app"
+     ```
 
 ### Windows
 
