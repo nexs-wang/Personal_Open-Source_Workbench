@@ -1,6 +1,6 @@
 // 逐项自测：静态断言 + 纯逻辑模拟（DOM/Tauri 真机项在汇报中标注层级）
 import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 const root = new URL("..", import.meta.url).pathname;
 const app = readFileSync(root+"src/app.js","utf8");
 const css = readFileSync(root+"src/styles.css","utf8");
@@ -489,5 +489,23 @@ ok("性能索引与FTS", core.includes("idx_tasks_list") && core.includes("tasks
   && core.includes("tokenize='trigram'") && core.includes("PRAGMA user_version=1")
   && core.includes("COUNT(*) OVER()"));
 ok("首屏并行加载", app.includes("Promise.all([") && app.includes("loadCustomCards(), loadCardStyle()"));
+
+// 任务25 图标提交进仓库：干净克隆可直接编译（此前图标只在 CI 生成，本地缺 32x32.png 报错）
+{
+  const icons = JSON.parse(conf).bundle.icon;
+  const want = { "icons/32x32.png": 32, "icons/128x128.png": 128, "icons/128x128@2x.png": 256, "icons/icon.png": 512 };
+  ok("tauri配置图标清单", JSON.stringify([...icons].sort()) === JSON.stringify(Object.keys(want).sort()));
+  for (const [rel, size] of Object.entries(want)) {
+    const path = root + "src-tauri/" + rel;
+    const png = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
+    ok(`图标已提交 ${rel}`, png.length > 24
+      && png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      && png.readUInt32BE(16) === size && png.readUInt32BE(20) === size);
+  }
+  ok("图标不再被gitignore", !readFileSync(root + ".gitignore", "utf8").includes("icons/*.png"));
+  ok("CI用仓库图标构建", !wf.includes("make_icons.py"));
+  ok("README写明图标已提交", readFileSync(root + "README.md", "utf8").includes("已提交进仓库")
+    && readFileSync(root + "README.en.md", "utf8").includes("committed to the repository"));
+}
 
 console.log(`\nselftest: ${n} passed`);
