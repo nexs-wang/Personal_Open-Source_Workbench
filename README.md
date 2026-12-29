@@ -4,7 +4,7 @@
 
 一款小巧的个人工作台桌面应用：管本周任务、记工作、看天气、放常用软件和链接。数据全部存在本机，无账号、无遥测。
 
-> 下载：v0.0.1 三端安装包已发布在 [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases/tag/v0.0.1)，请从该 Release 下载对应平台的安装包。
+> 下载：v0.1.1 三端安装包已发布在 [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases/tag/v0.1.1)，请从该 Release 下载对应平台的安装包。
 
 ## 安装
 
@@ -28,7 +28,7 @@
 下载 `.deb` 后安装：
 
 ```bash
-sudo apt install ./personal-workbench_0.0.1_amd64.deb
+sudo apt install ./personal-workbench_0.1.1_amd64.deb
 ```
 
 > Windows / Linux 包已通过 CI 构建，尚未真机验证；遇到问题欢迎提 Issue。

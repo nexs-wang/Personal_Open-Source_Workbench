@@ -437,12 +437,12 @@ ok("settings读写共用", app.includes("const getSetting =")
   && app.split('invoke("get_setting"').length === 2 && app.split('invoke("set_setting"').length === 2);
 ok("任务关联表单共用", app.includes("function syncLinkFields(form)") && app.includes("function readTaskLink(fd)"));
 
-// 任务18 v0.0.1 三端包
+// 任务18 v0.1.1 三端包
 const wf = readFileSync(root+".github/workflows/build.yml","utf8");
 const conf = readFileSync(root+"src-tauri/tauri.conf.json","utf8");
-ok("版本号0.0.1一致", conf.includes('"version": "0.0.1"')
-  && readFileSync(root+"src-tauri/Cargo.toml","utf8").includes('version = "0.0.1"')
-  && readFileSync(root+"crates/core/Cargo.toml","utf8").includes('version = "0.0.1"'));
+ok("版本号0.1.1一致", conf.includes('"version": "0.1.1"')
+  && readFileSync(root+"src-tauri/Cargo.toml","utf8").includes('version = "0.1.1"')
+  && readFileSync(root+"crates/core/Cargo.toml","utf8").includes('version = "0.1.1"'));
 ok("三端构建job", wf.includes("build-macos:") && wf.includes("build-windows:")
   && wf.includes("build-linux:") && wf.includes("macos-26-intel")
   && wf.includes("windows-latest") && wf.includes("ubuntu-latest")

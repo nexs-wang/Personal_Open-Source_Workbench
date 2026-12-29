@@ -4,7 +4,7 @@
 
 A small desktop workbench app: manage this week's tasks, log your work, check the weather, and keep your everyday apps and links at hand. All data stays on your machine — no account, no telemetry.
 
-> Download: v0.0.1 installers for macOS, Windows, and Linux are available on [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases/tag/v0.0.1). Download the installer for your platform from that release.
+> Download: v0.1.1 installers for macOS, Windows, and Linux are available on [GitHub Releases](https://github.com/nexs-wang/Personal_Open-Source_Workbench/releases/tag/v0.1.1). Download the installer for your platform from that release.
 
 ## Installation
 
@@ -28,7 +28,7 @@ Download the NSIS installer `.exe` and run it. If SmartScreen warns about the un
 Download the `.deb` package and install it:
 
 ```bash
-sudo apt install ./personal-workbench_0.0.1_amd64.deb
+sudo apt install ./personal-workbench_0.1.1_amd64.deb
 ```
 
 > Windows and Linux builds pass CI but have not been verified on real devices yet. Issues are welcome.
