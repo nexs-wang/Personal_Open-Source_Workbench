@@ -55,8 +55,8 @@ fn complete_task(state: State<AppState>, id: i64, date: String, with_record: boo
 /// 自选日期区间工作记录（状态/项目筛选，替代周报）
 #[tauri::command]
 fn range_report(state: State<AppState>, start: String, end: String,
-                status: String, project: String) -> CmdResult<RangeReport> {
-    state.store.range_report(&start, &end, &status, &project)
+                status: String, project: String, lang: Option<String>) -> CmdResult<RangeReport> {
+    state.store.range_report_lang(&start, &end, &status, &project, lang.as_deref().unwrap_or("zh"))
 }
 
 #[tauri::command]
@@ -92,10 +92,16 @@ fn db_path(state: State<AppState>) -> String {
 /// 导出区间工作记录 Markdown 到系统下载目录，返回文件路径
 #[tauri::command]
 fn export_range(app: tauri::AppHandle, state: State<AppState>, start: String, end: String,
-                status: String, project: String) -> CmdResult<String> {
-    let report = state.store.range_report(&start, &end, &status, &project)?;
+                status: String, project: String, lang: Option<String>) -> CmdResult<String> {
+    let en = lang.as_deref() == Some("en");
+    let report = state.store.range_report_lang(&start, &end, &status, &project,
+        if en { "en" } else { "zh" })?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let path = dir.join(format!("工作记录-{}-{}.md", report.start, report.end));
+    let path = dir.join(if en {
+        format!("work-records-{}-{}.md", report.start, report.end)
+    } else {
+        format!("工作记录-{}-{}.md", report.start, report.end)
+    });
     std::fs::write(&path, &report.markdown).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }

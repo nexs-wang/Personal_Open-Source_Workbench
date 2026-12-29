@@ -6,12 +6,30 @@ const invoke = (cmd, args) => {
   return window.__TAURI__.core.invoke(cmd, args || {});
 };
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// 界面语言（任务 #24）：默认中文，设置里可选英文，存 settings.ui_language。
+// tr() 只译界面短语；esc() 在英文模式把用户数据的中文编码为实体，
+// trHtml() 替换时不会误译用户标题/便签/项目名，浏览器显示仍为原文。
+let uiLang = "zh";
+const EN_DICT = (typeof window !== "undefined" && window.WB_EN) || {};
+const EN_RE = new RegExp(Object.keys(EN_DICT).sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+function tr(s) {
+  if (uiLang !== "en" || typeof s !== "string" || !s) return s;
+  if (EN_DICT[s]) return EN_DICT[s];
+  return s.replace(EN_RE, (m) => EN_DICT[m] || m);
+}
+const trHtml = tr;
+const esc = (s) => {
+  const out = String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return uiLang === "en"
+    ? out.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, (c) => "&#x" + c.codePointAt(0).toString(16) + ";")
+    : out;
+};
 
 function toast(msg) {
   const t = $("#toast");
-  t.textContent = msg;
+  t.textContent = tr(msg);
   t.hidden = false;
   clearTimeout(t._h);
   t._h = setTimeout(() => { t.hidden = true; }, 3200);
@@ -38,6 +56,60 @@ const addDays = (dateStr, n) => {
 };
 const PRI = ["低", "中", "高"];
 const priTag = (p) => `<span class="tag ${p === 2 ? "high" : p === 0 ? "low" : ""}">${PRI[p]}优先级</span>`;
+
+// 静态骨架文案：启动时（动态渲染前）捕获原文，切换语言只改这些节点，
+// 动态插入的用户数据不在捕获列表里，不会被误译。
+const staticTextNodes = [];
+const staticAttrs = [];
+const STATIC_EXCLUDE = "#toast,#home-profile-name,#home-profile-title,#home-profile-email," +
+  "#profile-name-view,#profile-title-view,#profile-email-view,#profile-bio-view,#db-path," +
+  "#range-summary,#task-info,#global-opacity-value,#card-opacity-value,#appearance-opacity-value," +
+  "#card-submit,.col-cards,#task-list,#range-list,#range-md,#weather-city-list," +
+  "#weather-search-results,#card-fields,#card-form-error";
+function captureStaticI18n() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!/[\u3400-\u9fff]/.test(node.nodeValue)) continue;
+    const parent = node.parentElement;
+    if (!parent || parent.closest(STATIC_EXCLUDE) || parent.closest("script,style,textarea,pre,code")) continue;
+    if (parent.closest("#card-dialog h2")) continue;
+    staticTextNodes.push([node, node.nodeValue]);
+  }
+  document.querySelectorAll("[title],[placeholder],[aria-label],[alt]").forEach((el) => {
+    if (el.closest(STATIC_EXCLUDE)) return;
+    for (const attr of ["title", "placeholder", "aria-label", "alt"]) {
+      const v = el.getAttribute(attr);
+      if (v && /[\u3400-\u9fff]/.test(v)) staticAttrs.push([el, attr, v]);
+    }
+  });
+}
+function applyStaticI18n() {
+  for (const [node, orig] of staticTextNodes) {
+    const m = orig.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    node.nodeValue = m[1] + tr(m[2]) + m[3];
+  }
+  for (const [el, attr, orig] of staticAttrs) el.setAttribute(attr, tr(orig));
+  document.documentElement.lang = uiLang === "en" ? "en" : "zh-CN";
+  document.title = "Personal Workbench";
+  const sel = $("#ui-language");
+  if (sel) sel.value = uiLang;
+}
+async function loadLanguage() {
+  try {
+    const v = await getSetting("ui_language");
+    uiLang = v === "en" ? "en" : "zh";
+  } catch (_) { uiLang = "zh"; }
+  applyStaticI18n();
+}
+async function setLanguage(lang) {
+  uiLang = lang === "en" ? "en" : "zh";
+  try { await setSetting("ui_language", uiLang); } catch (_) {}
+  applyStaticI18n();
+  if (homeLayout) renderHomeCards();
+  if (loaders[currentView]) await loaders[currentView]();
+  else if (currentView === "home") await loadHome();
+}
 
 // ---------- 视图切换 ----------
 let currentView = "home";
@@ -160,10 +232,11 @@ function mergeHomeLayout(saved, homeCols, customs) {
   return layout;
 }
 async function loadHomeLayout() {
-  await loadCustomCards();
-  await loadCardStyle();
-  let saved = {};
-  try { saved = await getSettingJson("home_layout_v2", {}); } catch (_) {}
+  // 三路独立 IPC 并行（旧版串行等待，首屏/每次刷新都叠加往返）
+  const [, , saved] = await Promise.all([
+    loadCustomCards(), loadCardStyle(),
+    getSettingJson("home_layout_v2", {}).catch(() => ({})),
+  ]);
   homeLayout = mergeHomeLayout(saved, HOME_COLS, customCards);
   return homeLayout;
 }
@@ -172,15 +245,15 @@ async function saveHomeLayout() {
   catch (_) { /* 浏览器预览无后端时仅本次会话生效 */ }
 }
 function avatarHtml(el, profile) {
-  if (profile.avatar) el.innerHTML = `<img alt="头像" src="${profile.avatar}">`;
+  if (profile.avatar) el.innerHTML = trHtml(`<img alt="头像" src="${profile.avatar}">`);
   else el.textContent = (profile.name || "?").trim().charAt(0).toUpperCase() || "?";
 }
 async function loadProfileCard() {
   let p = { name: "", title: "", email: "", bio: "", avatar: "" };
   try { p = await invoke("get_profile"); } catch (_) {}
   avatarHtml($("#home-avatar"), p);
-  $("#home-profile-name").textContent = p.name || "未设置姓名";
-  $("#home-profile-title").textContent = p.title || "点击卡片完善个人信息";
+  $("#home-profile-name").textContent = p.name || tr("未设置姓名");
+  $("#home-profile-title").textContent = p.title || tr("点击卡片完善个人信息");
   $("#home-profile-email").textContent = p.email || "";
   applyCardStyle($("#card-profile"), "profile");
   return p;
@@ -193,17 +266,18 @@ function homeCardEl(id) {
   el.dataset.cardId = id;
   el.tabIndex = 0;
   if (id === "weather") {
-    el.innerHTML = `<button class="card-appearance weather-appearance" data-appearance="weather" title="卡片外观（透明度）" aria-label="调整日期天气卡外观">🎨</button><div class="weather-inner card-body"></div>`;
+    el.innerHTML = trHtml(`<button class="card-appearance weather-appearance" data-appearance="weather" title="卡片外观（透明度）" aria-label="调整日期天气卡外观">🎨</button><div class="weather-inner card-body"></div>`);
   } else {
-    el.innerHTML = `<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${def.title}</h2>
+    el.innerHTML = trHtml(`<div class="card-head"><span class="head-icon">${def.icon}</span><h2>${custom ? esc(def.title) : def.title}</h2>
       ${def.goto || id === "recent" ? `<button class="more-link" data-more="${id}">更多 ›</button>` : ""}
-      <button class="card-appearance" data-appearance="${id}" title="卡片外观（透明度）" aria-label="调整${esc(def.title)}卡外观">🎨</button>
+      <button class="card-appearance" data-appearance="${id}" title="卡片外观（透明度）" aria-label="${custom ? esc(tr("调整") + def.title + tr("卡外观")) : "调整" + def.title + "卡外观"}">🎨</button>
       ${custom ? `<button class="card-edit" data-edit-card="${custom.id}" title="编辑卡片" aria-label="编辑${esc(custom.title)}">✎</button><button class="card-del" data-del-card="${custom.id}" title="删除卡片" aria-label="删除${esc(custom.title)}卡片">×</button>` : ""}
       <button class="drag-handle" title="拖动调整顺序（或聚焦后 Alt+↑/↓）"
-        aria-label="拖动${def.title}卡片调整顺序">⠿</button></div>
-      <div class="card-body"></div>`;
+        aria-label="${custom ? esc(tr("拖动") + def.title + tr("卡片调整顺序")) : "拖动" + def.title + "卡片调整顺序"}">⠿</button></div>
+      <div class="card-body"></div>`);
   }
-  el.setAttribute("aria-label", (def.title || "日期天气") + (def.goto ? "，点击进入详情" : ""));
+  el.setAttribute("aria-label", (custom ? def.title : tr(def.title || "日期天气")) +
+    (def.goto ? tr("，点击进入详情") : ""));
   el.addEventListener("click", (e) => {
     if (Date.now() < suppressClickUntil) return;
     if (e.target.closest("input,button,select,textarea,a,label,.pager")) return;
@@ -360,7 +434,7 @@ function renderHomeCards() {
   clockTimers.forEach(clearInterval); clockTimers = [];
   for (const col of Object.keys(HOME_COLS)) {
     const wrap = document.querySelector(`.col-cards[data-col="${col}"]`);
-    wrap.innerHTML = "";
+    wrap.innerHTML = trHtml("");
     for (const id of homeLayout[col]) wrap.appendChild(homeCardEl(id));
   }
 }
@@ -373,12 +447,13 @@ function relTime(s) {
   const diff = Date.now() - t.getTime();
   if (isNaN(diff)) return "";
   const m = Math.floor(diff / 60000);
-  if (m < 1) return "刚刚";
-  if (m < 60) return `${m}分钟前`;
+  const en = typeof uiLang !== "undefined" && uiLang === "en";
+  if (m < 1) return en ? "just now" : "刚刚";
+  if (m < 60) return en ? `${m} min ago` : `${m}分钟前`;
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}小时前`;
+  if (h < 24) return en ? `${h} h ago` : `${h}小时前`;
   const d = Math.floor(h / 24);
-  return d < 30 ? `${d}天前` : s.slice(0, 10);
+  return d < 30 ? (en ? `${d} d ago` : `${d}天前`) : s.slice(0, 10);
 }
 function duePill(due) {
   if (!due) return "";
@@ -387,7 +462,9 @@ function duePill(due) {
   if (due === t) return `<span class="due-pill today">今天</span>`;
   if (due === tm) return `<span class="due-pill tomorrow">明天</span>`;
   const [, m, d] = due.split("-");
-  return `<span class="due-pill">${Number(m)}月${Number(d)}日</span>`;
+  return uiLang === "en"
+    ? `<span class="due-pill">${Number(m)}/${Number(d)}</span>`
+    : `<span class="due-pill">${Number(m)}月${Number(d)}日</span>`;
 }
 
 // ---------- 本周任务列表（纯函数，可注入日期测试） ----------
@@ -463,7 +540,7 @@ function taskLinkChip(t) {
   const st = taskLinkState(t);
   if (!st) return "";
   return `<button type="button" class="task-link-chip ${st.stale ? "stale" : ""}" data-task-link-open="${t.id}"
-    title="${st.stale ? "关联已失效，点 ✎ 处理" : "打开关联：" + esc(st.target)}">${esc(st.label)}</button>`;
+    title="${st.stale ? "关联已失效，点 ✎ 处理" : "打开关联：" + esc(st.target)}">${st.stale ? esc(tr(st.label)) : esc(st.label)}</button>`;
 }
 // 任务编辑表单（任务页与本周卡共用）：标题/备注/优先级/日期 + 可选关联增删改
 function taskEditFormHtml(t) {
@@ -528,7 +605,7 @@ function toggleTaskEdit(rowEl, t, reload) {
   host.querySelectorAll(".task-edit-form").forEach((f) => f.remove());
   if (existing) return;
   const wrap = document.createElement("div");
-  wrap.innerHTML = taskEditFormHtml(t);
+  wrap.innerHTML = trHtml(taskEditFormHtml(t));
   const form = wrap.firstElementChild;
   rowEl.after(form);
   bindTaskEditForm(form, t, reload);
@@ -553,26 +630,30 @@ function bindAppTiles(root) {
 async function loadHome() {
   await loadHomeLayout();
   if (!document.querySelector("#col-mid .home-card")) renderHomeCards();
-  await loadProfileCard();
   renderWeatherCard();
-  let h;
+  let h, bytes = 0;
   try {
-    h = await invoke("home", { today: today() });
-    shortcutsCache = await invoke("list_shortcuts");
+    // 个人信息/本周任务/快捷方式/库大小四路并行，不再串行叠加 IPC 往返
+    [h, shortcutsCache, bytes] = await Promise.all([
+      invoke("home", { today: today() }),
+      invoke("list_shortcuts"),
+      invoke("db_size").catch(() => 0),
+      loadProfileCard(),
+    ]);
   } catch (_) {
     document.querySelectorAll(".col-cards .card-body").forEach((b) => {
       if (!b.closest('[data-card-id="weather"]'))
-        b.innerHTML = '<p class="empty">浏览器预览模式：数据需在桌面应用中查看</p>';
+        b.innerHTML = trHtml('<p class="empty">浏览器预览模式：数据需在桌面应用中查看</p>');
     });
     return;
   }
 
   // 左：快捷操作（应用内动作）
-  cardBody("quick-actions").innerHTML = `<div class="tile-grid tile-grid-3">
+  cardBody("quick-actions").innerHTML = trHtml(`<div class="tile-grid tile-grid-3">
     <button class="tile" data-act="new-task"><span class="tile-icon">＋</span><span class="tile-name">新建任务</span></button>
     <button class="tile tint-orange" data-act="range"><span class="tile-icon">▤</span><span class="tile-name">导出工作记录</span></button>
     <button class="tile tint-purple" data-act="settings"><span class="tile-icon">⚙</span><span class="tile-name">设置中心</span></button>
-  </div>`;
+  </div>`);
   cardBody("quick-actions").querySelectorAll("[data-act]").forEach((b) =>
     b.addEventListener("click", () => {
       const act = b.dataset.act;
@@ -583,13 +664,11 @@ async function loadHome() {
 
 
   // 左：存储空间（本地数据库真实大小，进度条以 100MB 为参考上限）
-  let bytes = 0;
-  try { bytes = await invoke("db_size"); } catch (_) {}
   const fmtBytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const pct = Math.min(100, bytes / (100 * 1048576) * 100);
-  cardBody("storage").innerHTML = `
+  cardBody("storage").innerHTML = trHtml(`
     <div class="storage-bar"><div class="storage-fill" style="width:${pct.toFixed(2)}%"></div></div>
-    <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`;
+    <div class="sub">本地数据库 ${fmtBytes(bytes)} / 100 MB 参考上限</div>`);
 
   // 中：「本周任务列表」——当前周周一至周日任务，待完成/已完成分列，各按日期升序。
   // 点完成直接完成，不弹任何表单；后端自动生成关联记录供导出工作记录使用。
@@ -604,7 +683,7 @@ async function loadHome() {
     <button class="task-edit-btn" data-task-edit="${t.id}" title="编辑任务/日期/关联" aria-label="编辑：${esc(t.title)}">✎</button>
   </div>`;
   const allTasks = [...week.pending, ...week.done];
-  cardBody("tasks").innerHTML = `
+  cardBody("tasks").innerHTML = trHtml(`
     <div class="week-range sub">${week.start.slice(5).replace("-", "/")}（周一）– ${week.end.slice(5).replace("-", "/")}（周日）</div>
     <div class="card-scroll week-scroll">
     <div class="today-zone" data-zone="week-pending">
@@ -621,7 +700,7 @@ async function loadHome() {
       <input name="due_date" type="date" value="${today()}" aria-label="任务日期（默认今天）">
       <button type="submit">添加</button>
     </form>
-    <p class="sub week-note">按任务日期归属本周；改到下周即不在此显示，下周一自动出现。无日期任务不在本周列表，在任务页查看。</p>`;
+    <p class="sub week-note">按任务日期归属本周；改到下周即不在此显示，下周一自动出现。无日期任务不在本周列表，在任务页查看。</p>`);
   $("#quick-task-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -665,13 +744,13 @@ async function loadHome() {
   // 中：最近使用（最近打开的软件，真实 last_opened_at）
   const recent = shortcutsCache.filter((s) => s.last_opened_at)
     .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at)).slice(0, 5);
-  cardBody("recent").innerHTML = recent.length ? `<div class="card-scroll recent-scroll">` + recent.map((sc, i) => `
+  cardBody("recent").innerHTML = trHtml(recent.length ? `<div class="card-scroll recent-scroll">` + recent.map((sc, i) => `
     <button class="recent-row" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}">
       <span class="recent-icon" style="background:${["linear-gradient(145deg,#3b82f6,#2563eb)","linear-gradient(145deg,#34d399,#059669)","linear-gradient(145deg,#fbbf24,#f59e0b)","linear-gradient(145deg,#a78bfa,#7c3aed)"][i % 4]}">${appInitial(sc.name)}</span>
       <span class="recent-name">${esc(sc.name)}</span>
       <span class="recent-time">${relTime(sc.last_opened_at)}</span>
     </button>`).join("") + `</div>`
-    : '<p class="empty">打开过软件后，这里会显示最近使用</p>';
+    : '<p class="empty">打开过软件后，这里会显示最近使用</p>');
 
   // 右：快捷入口（全部软件 + 添加）
   renderQuickEntry();
@@ -683,7 +762,7 @@ async function loadHome() {
 function renderQuickEntry() {
   const body = cardBody("quick-entry");
   if (!body) return;
-  body.innerHTML = `${shortcutsCache.length ? `<div class="app-grid card-scroll">
+  body.innerHTML = trHtml(`${shortcutsCache.length ? `<div class="app-grid card-scroll">
     ${shortcutsCache.map((sc, i) => `
       <div class="tile-wrap">
         <button class="tile app-tile ${TINTS[i % 4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}（${esc(sc.path)}）" style="width:100%">
@@ -701,7 +780,7 @@ function renderQuickEntry() {
       <input name="path" placeholder="手动填路径，如 /Applications/Safari.app" required aria-label="软件路径">
       <button type="submit">添加</button>
     </form>
-  </div>`;
+  </div>`);
   $("#app-add-toggle").addEventListener("click", () => toggleAppPicker());
   $("#app-search").addEventListener("input", (e) => renderInstalled(e.target.value));
   $("#app-manual-form").addEventListener("submit", (e) => {
@@ -719,7 +798,7 @@ async function toggleAppPicker(forceOpen) {
   if (!picker) return;
   picker.hidden = forceOpen ? false : !picker.hidden;
   if (picker.hidden) { // 关闭即释放已安装软件列表 DOM 与缓存，下次打开重扫
-    const l = $("#app-installed"); if (l) l.innerHTML = "";
+    const l = $("#app-installed"); if (l) l.innerHTML = trHtml("");
     installedCache = null;
     return;
   }
@@ -736,10 +815,10 @@ function renderInstalled(q) {
   const kw = q.trim().toLowerCase();
   const items = (installedCache || [])
     .filter((a) => !kw || a.name.toLowerCase().includes(kw)).slice(0, 100);
-  list.innerHTML = items.map((a) =>
+  list.innerHTML = trHtml(items.map((a) =>
     `<li><span class="grow">${esc(a.name)}</span><span class="sub app-path">${esc(a.path)}</span>
      <button class="ghost" data-add-app="${esc(a.path)}" data-add-name="${esc(a.name)}">添加</button></li>`).join("")
-    || '<li class="empty">未找到已安装软件，可手动填路径添加</li>';
+    || '<li class="empty">未找到已安装软件，可手动填路径添加</li>');
   list.querySelectorAll("[data-add-app]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       await invoke("add_shortcut", { name: b.dataset.addName, path: b.dataset.addApp });
@@ -790,7 +869,7 @@ function renderLinkCard(c, body, p) {
         <span class="form-actions"><button type="button" class="ghost" data-link-cancel="1">取消</button>
         <button>${editing >= 0 ? "保存" : "添加"}</button></span></form>`;
     })();
-    body.innerHTML = `
+    body.innerHTML = trHtml(`
       ${items.length ? `<ul class="link-list card-scroll">${items.map((it, i) => `
         <li class="link-row">
           <button class="link-main" data-open-link="${i}" title="${esc(it.url)}">
@@ -806,7 +885,7 @@ function renderLinkCard(c, body, p) {
           </span></li>`).join("")}</ul>`
       : '<p class="empty">暂无链接，点下面添加第一条</p>'}
       ${formHtml}
-      ${editing === null ? '<button class="link-add" data-link-add="1">＋ 添加链接</button>' : ""}`;
+      ${editing === null ? '<button class="link-add" data-link-add="1">＋ 添加链接</button>' : ""}`);
     const persist = async (next, msg) => {
       await saveCustom(c, linkPayload(next));
       items.splice(0, items.length, ...next);
@@ -874,57 +953,57 @@ function renderCustomCards() {
     const p = parsePayload(c);
     if (c.kind === "apps") {
       const apps = shortcutsCache.filter((sc) => (p.shortcut_ids || []).includes(sc.id));
-      body.innerHTML = apps.length ? `<div class="app-grid card-scroll">${apps.map((sc,i)=>`
+      body.innerHTML = trHtml(apps.length ? `<div class="app-grid card-scroll">${apps.map((sc,i)=>`
         <button class="tile app-tile ${TINTS[i%4]}" data-open-app="${sc.id}" title="打开 ${esc(sc.name)}"><span class="tile-icon">${appInitial(sc.name)}</span><span class="tile-name" title="${esc(sc.name)}">${esc(sc.name)}</span></button>`).join("")}</div>`
-        : '<p class="empty">所选软件已不存在，在快捷入口重新添加</p>';
+        : '<p class="empty">所选软件已不存在，在快捷入口重新添加</p>');
     } else if (c.kind === "link") {
       renderLinkCard(c, body, p);
     } else if (c.kind === "folder") {
-      body.innerHTML = `<button class="link-card-btn" data-open-folder="1" title="${esc(p.path||"")}"><span class="folder-path">📁 ${esc(p.path||"")}</span></button>`;
+      body.innerHTML = trHtml(`<button class="link-card-btn" data-open-folder="1" title="${esc(p.path||"")}"><span class="folder-path">📁 ${esc(p.path||"")}</span></button>`);
       body.querySelector("[data-open-folder]").addEventListener("click", () =>
         guard(() => invoke("open_folder", { path: p.path })));
     } else if (c.kind === "note") {
-      body.innerHTML = `<textarea class="note-area" rows="5" aria-label="备忘便签内容">${esc(p.text||"")}</textarea>
-        <button class="ghost" data-save-note="1">保存便签</button>`;
+      body.innerHTML = trHtml(`<textarea class="note-area" rows="5" aria-label="备忘便签内容">${esc(p.text||"")}</textarea>
+        <button class="ghost" data-save-note="1">保存便签</button>`);
       body.querySelector("[data-save-note]").addEventListener("click", () => guard(async () => {
         await saveCustom(c, { text: body.querySelector(".note-area").value }); toast("便签已保存");
       }));
     } else if (c.kind === "countdown") {
       const days = Math.round((new Date(p.date+"T00:00:00") - new Date(today()+"T00:00:00")) / 86400000);
-      body.innerHTML = `<div class="countdown-num">${days >= 0 ? days : -days}<span> 天</span></div>
-        <div class="sub">${esc(p.date||"")} · ${days > 0 ? "还有" : days === 0 ? "就是今天" : "已过"}</div>`;
+      body.innerHTML = trHtml(`<div class="countdown-num">${days >= 0 ? days : -days}<span> 天</span></div>
+        <div class="sub">${esc(p.date||"")} · ${days > 0 ? "还有" : days === 0 ? "就是今天" : "已过"}</div>`);
     } else if (c.kind === "clock") {
-      body.innerHTML = `<div class="clock-time">--:--:--</div><div class="sub">${esc(p.city||"")} · ${esc(p.tz||"")}</div>`;
+      body.innerHTML = trHtml(`<div class="clock-time">--:--:--</div><div class="sub">${esc(tr(p.city||""))} · ${esc(p.tz||"")}</div>`);
       const el = body.querySelector(".clock-time");
-      const tick = () => { if (document.hidden || currentView !== "home") return; try { el.textContent = new Intl.DateTimeFormat("zh-CN",{timeZone:p.tz,hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"}).format(new Date()); } catch(_) { el.textContent = "时区不合法"; } };
+      const tick = () => { if (document.hidden || currentView !== "home") return; try { el.textContent = new Intl.DateTimeFormat(uiLang === "en" ? "en-GB" : "zh-CN",{timeZone:p.tz,hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"}).format(new Date()); } catch(_) { el.textContent = tr("时区不合法"); } };
       tick(); clockTimers.push(setInterval(tick, 1000));
     } else if (c.kind === "weather") {
       const cacheKey = "custom_weather_" + c.id;
-      body.innerHTML = `<div class="weather-now"><span class="weather-temp" data-wtemp>--°C</span></div>
+      body.innerHTML = trHtml(`<div class="weather-now"><span class="weather-temp" data-wtemp>--°C</span></div>
         <div class="sub">${esc(p.city||"")} · 点刷新获取</div>
-        <button class="ghost" data-wrefresh="1">↻ 刷新天气</button>`;
+        <button class="ghost" data-wrefresh="1">↻ 刷新天气</button>`);
       getSettingJson(cacheKey, null).then((w)=>{
-        if (w) body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
-          + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : ""); }).catch(()=>{});
+        if (w) body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+tr(WEATHER_DESC(w.code)[1])
+          + (w.lo != null && w.hi != null ? ` · ${tr("今日")} ${Math.round(w.lo)}~${Math.round(w.hi)}°` : ""); }).catch(()=>{});
       body.querySelector("[data-wrefresh]").addEventListener("click", () => guard(async () => {
         const w = await fetchCityWeather({ name: p.city || "", lat: p.lat, lon: p.lon });
         if (!w) throw new Error("天气获取失败");
         await setSettingJson(cacheKey, w);
-        body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+WEATHER_DESC(w.code)[1]
-          + (w.lo != null && w.hi != null ? ` · 今日 ${Math.round(w.lo)}~${Math.round(w.hi)}°` : "");
+        body.querySelector("[data-wtemp]").textContent = Math.round(w.temp)+"°C "+tr(WEATHER_DESC(w.code)[1])
+          + (w.lo != null && w.hi != null ? ` · ${tr("今日")} ${Math.round(w.lo)}~${Math.round(w.hi)}°` : "");
       }));
     } else if (c.kind === "snippet") {
-      body.innerHTML = `<pre class="snippet-text card-scroll">${esc(p.text||"")}</pre><button class="ghost" data-copy="1">点击复制</button>`;
+      body.innerHTML = trHtml(`<pre class="snippet-text card-scroll">${esc(p.text||"")}</pre><button class="ghost" data-copy="1">点击复制</button>`);
       body.querySelector("[data-copy]").addEventListener("click", () => guard(async () => {
         await navigator.clipboard.writeText(p.text || ""); toast("已复制到剪贴板");
       }));
     } else if (c.kind === "todo") {
       const items = Array.isArray(p.items) ? p.items : [];
-      body.innerHTML = `<ul class="list card-scroll todo-scroll">${items.map((it,i)=>`<li>
+      body.innerHTML = trHtml(`<ul class="list card-scroll todo-scroll">${items.map((it,i)=>`<li>
         <input type="checkbox" data-todo-i="${i}" ${it.done?"checked":""}>
         <span class="grow todo-text ${it.done?"done-text":""}" title="${esc(it.text)}">${esc(it.text)}</span>
         <button class="ghost" data-todo-del="${i}">×</button></li>`).join("") || '<li class="empty">暂无待办</li>'}</ul>
-        <form class="quick-add" data-todo-form="1"><input name="text" placeholder="新增待办，回车添加" required><button>添加</button></form>`;
+        <form class="quick-add" data-todo-form="1"><input name="text" placeholder="新增待办，回车添加" required><button>添加</button></form>`);
       body.querySelectorAll("[data-todo-i]").forEach((cb)=>cb.addEventListener("change",()=>guard(async()=>{
         items[Number(cb.dataset.todoI)].done = cb.checked; await saveCustom(c,{items}); renderCustomCards();
       })));
@@ -951,7 +1030,7 @@ const CARD_FIELDS = {
   folder: () => `<label>文件夹路径 <input name="path" required placeholder="/Users/你/Documents"></label>`,
   note: () => `<label>便签内容 <textarea name="text" required rows="4"></textarea></label>`,
   countdown: () => `<label>目标日期（默认 7 天后） <input name="date" type="date" value="${addDays(today(),7)}"></label>`,
-  clock: () => `<label>城市 <select name="city_tz">${CLOCK_CITIES.map(([c,tz])=>`<option value="${esc(c)}|${tz}" ${tz==="Asia/Shanghai"?"selected":""}>${c}（${tz}）</option>`).join("")}</select></label>`,
+  clock: () => `<label>城市 <select name="city_tz">${CLOCK_CITIES.map(([c,tz])=>`<option value="${esc(c)}|${tz}" ${tz==="Asia/Shanghai"?"selected":""}>${tr(c)} (${tz})</option>`).join("")}</select></label>`,
   weather: () => `<label>城市（搜索点选，不用填经纬度）
       <span class="url-row"><input id="card-weather-search" placeholder="输入城市名，如 北京">
       <button type="button" class="ghost" id="card-weather-search-btn">搜索</button></span></label>
@@ -974,7 +1053,7 @@ let cardWeatherPick = null; // 自定义天气卡已选城市 {city,lat,lon}，�
 function showCardWeatherPick() {
   const el = $("#card-weather-picked");
   if (el) el.textContent = cardWeatherPick
-    ? `已选：${cardWeatherPick.city}（可搜索更换）` : "尚未选择城市";
+    ? tr("已选：") + cardWeatherPick.city + tr("（可搜索更换）") : tr("尚未选择城市");
 }
 function bindCardWeatherSearch() {
   const btn = $("#card-weather-search-btn");
@@ -983,29 +1062,29 @@ function bindCardWeatherSearch() {
     const name = $("#card-weather-search").value.trim();
     const ul = $("#card-weather-results");
     if (!name) { toast("先输入城市名再搜索"); return; }
-    ul.innerHTML = '<li class="empty">正在搜索…</li>';
+    ul.innerHTML = trHtml('<li class="empty">正在搜索…</li>');
     const { results, error } = await searchGeocoding(name);
-    if (error) { ul.innerHTML = `<li class="empty">${esc(error)}</li>`; toast(error); return; }
+    if (error) { ul.innerHTML = trHtml(`<li class="empty">${esc(tr(error))}</li>`); toast(error); return; }
     if (!results.length) {
-      ul.innerHTML = '<li class="empty">没搜到这个城市，换个名称试试</li>';
+      ul.innerHTML = trHtml('<li class="empty">没搜到这个城市，换个名称试试</li>');
       toast("没搜到这个城市，换个名称试试"); return;
     }
-    ul.innerHTML = results.map((r, i) => `<li>
+    ul.innerHTML = trHtml(results.map((r, i) => `<li>
       <span class="grow">${esc(r.label)}</span>
-      <button type="button" class="ghost" data-card-weather-pick="${i}">选择</button></li>`).join("");
+      <button type="button" class="ghost" data-card-weather-pick="${i}">选择</button></li>`).join(""));
     ul.querySelectorAll("[data-card-weather-pick]").forEach((b) =>
       b.addEventListener("click", () => {
         const r = results[Number(b.dataset.cardWeatherPick)];
         cardWeatherPick = { city: r.name, lat: r.lat, lon: r.lon };
         $("#card-weather-search").value = r.name;
-        ul.innerHTML = ""; showCardWeatherPick();
+        ul.innerHTML = trHtml(""); showCardWeatherPick();
       }));
   }));
 }
 function refreshCardFields() {
   const kind = $("#card-kind").value;
   cardWeatherPick = null;
-  $("#card-fields").innerHTML = CARD_FIELDS[kind]();
+  $("#card-fields").innerHTML = trHtml(CARD_FIELDS[kind]());
   $("#card-form-error").textContent = "";
   bindCardWeatherSearch();
 }
@@ -1015,8 +1094,8 @@ $("#create-card-btn").addEventListener("click", () => {
   $("#card-opacity").value = transparencyOf(cardStyle.globalOpacity);
   $("#card-opacity-value").textContent = $("#card-opacity").value + "%";
   paintOpacityPreview($("#card-opacity-preview"), cardStyle.globalOpacity);
-  document.querySelector("#card-dialog h2").textContent = "创建卡片";
-  $("#card-submit").textContent = "创建";
+  document.querySelector("#card-dialog h2").textContent = tr("创建卡片");
+  $("#card-submit").textContent = tr("创建");
   refreshCardFields(); $("#card-dialog").showModal();
 });
 function openEditCard(c) {
@@ -1024,8 +1103,8 @@ function openEditCard(c) {
   const form = $("#card-form"); form.reset();
   $("#card-kind").value = c.kind; $("#card-kind").disabled = true;
   form.elements.title.value = c.title; form.elements.col.value = c.col;
-  document.querySelector("#card-dialog h2").textContent = "编辑卡片";
-  $("#card-submit").textContent = "保存";
+  document.querySelector("#card-dialog h2").textContent = tr("编辑卡片");
+  $("#card-submit").textContent = tr("保存");
   refreshCardFields();
   const p = parsePayload(c);
   const set = (name, v) => { const el = form.elements[name]; if (el && v != null) el.value = v; };
@@ -1086,11 +1165,11 @@ $("#card-form").addEventListener("submit", (e) => {
     else if (kind === "clock") { const [city,tz] = String(fd.get("city_tz")||"上海|Asia/Shanghai").split("|");
       payload = { city, tz }; new Intl.DateTimeFormat("zh-CN",{timeZone:payload.tz}); }
     else if (kind === "weather") {
-      if (!cardWeatherPick) { $("#card-form-error").textContent = "请先搜索并选择城市"; return; }
+      if (!cardWeatherPick) { $("#card-form-error").textContent = tr("请先搜索并选择城市"); return; }
       payload = { ...cardWeatherPick };
     }
     else if (kind === "todo") payload = { items: String(fd.get("items")||"").split("\n").map((t)=>t.trim()).filter(Boolean).map((text)=>({text,done:false})) };
-  } catch (_) { $("#card-form-error").textContent = "时区不合法，请填 IANA 时区如 Asia/Tokyo"; return; }
+  } catch (_) { $("#card-form-error").textContent = tr("时区不合法，请填 IANA 时区如 Asia/Tokyo"); return; }
   guard(async () => {
     try {
       let styleCardId = editingCardId;
@@ -1104,7 +1183,7 @@ $("#card-form").addEventListener("submit", (e) => {
         opacity: opacityOfTransparency(fd.get("opacity")),
       };
       await saveCardStyle();
-    } catch (err) { $("#card-form-error").textContent = String(err); return; }
+    } catch (err) { $("#card-form-error").textContent = tr(String(err)); return; }
     $("#card-dialog").close(); toast(editingCardId ? "卡片已保存" : "卡片已创建"); editingCardId = null;
     homeLayout = null; await loadHomeLayout(); renderHomeCards(); loadHome();
   });
@@ -1191,16 +1270,17 @@ async function renderCalendarCard() {
       <span class="cal-nums ${st ? "" : "cal-nums-zero"}"><i class="n-created">${st?.created||0}</i><i class="n-done">${st?.completed||0}</i><i class="n-pending">${st?.pending||0}</i></span>
     </button>`;
   }
-  body.innerHTML = `
+  body.innerHTML = trHtml(`
     <div class="cal-head">
       <button class="ghost" data-cal-prev="1">‹</button>
-      <strong>${y}年${m}月</strong>
+      <strong>${uiLang === "en" ? `${y}-${pad(m)}` : `${y}年${m}月`}</strong>
       <button class="ghost" data-cal-next="1">›</button>
       <span class="sub">每格：<i class="n-created">创建</i> <i class="n-done">完成</i> <i class="n-pending">未完成</i></span>
     </div>
-    <div class="cal-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+    <div class="cal-week">${(uiLang === "en" ? ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+      : ["一","二","三","四","五","六","日"]).map((d) => `<span>${d}</span>`).join("")}</div>
     <div class="cal-grid">${cells}</div>
-    <div class="cal-detail" id="cal-detail"><p class="sub">点日期看当天任务（按创建/完成/截止日期归集）</p></div>`;
+    <div class="cal-detail" id="cal-detail"><p class="sub">点日期看当天任务（按创建/完成/截止日期归集）</p></div>`);
   body.querySelector("[data-cal-prev]").addEventListener("click", () => {
     calCursor = m === 1 ? { y: y - 1, m: 12 } : { y, m: m - 1 }; renderCalendarCard();
   });
@@ -1211,9 +1291,9 @@ async function renderCalendarCard() {
     b.addEventListener("click", () => guard(async () => {
       const date = b.dataset.calDate;
       const tasks = await invoke("tasks_on_date", { date });
-      $("#cal-detail").innerHTML = `<strong>${date}</strong>` + (tasks.length
+      $("#cal-detail").innerHTML = trHtml(`<strong>${date}</strong>` + (tasks.length
         ? `<ul class="list">${tasks.map((t)=>`<li><span class="grow ${t.done?"done-text":""}">${esc(t.title)}</span><span class="sub">${t.done?"已完成":"未完成"}</span></li>`).join("")}</ul>`
-        : '<p class="sub">当天没有任务</p>');
+        : '<p class="sub">当天没有任务</p>'));
     })));
 }
 
@@ -1259,6 +1339,8 @@ function lunarText(date) {
   const dayNames = ["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
     "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
     "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+  if (typeof uiLang !== "undefined" && uiLang === "en")
+    return `Lunar ${isLeap ? "leap " : ""}${month}/${offset + 1}`;
   return `农历${isLeap ? "闰" : ""}${months[month - 1]}月${dayNames[offset]}`;
 }
 const WEATHER_DESC = (code) =>
@@ -1341,7 +1423,7 @@ function parseGeocodingResults(data) {
 }
 // 地名搜索（设置多城市与自定义天气卡共用）：只在用户点搜索时请求
 async function searchGeocoding(name) {
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=zh&format=json`;
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=${uiLang === "en" ? "en" : "zh"}&format=json`;
   try {
     const r = await fetch(url);
     if (!r.ok) return { results: [], error: "城市搜索失败，请检查网络后重试" };
@@ -1351,7 +1433,9 @@ async function searchGeocoding(name) {
   }
 }
 let weatherCities = null;
+let weatherCacheMem = undefined; // undefined=未加载；刷新/删城时失效
 async function loadWeatherCities() {
+  if (weatherCities !== null) return weatherCities; // 内存缓存，设置页增删走 save 同步
   let raw = null;
   try { raw = await getSetting("weather_cities_v1"); } catch (_) {}
   if (raw != null) {
@@ -1370,6 +1454,7 @@ async function loadWeatherCities() {
   return weatherCities;
 }
 async function saveWeatherCities() {
+  weatherCacheMem = undefined;
   try {
     await setSettingJson("weather_cities_v1", weatherCities);
     const first = weatherCities[0]; // 同步旧单城市键，降级旧版不丢
@@ -1381,26 +1466,31 @@ async function saveWeatherCities() {
   } catch (_) {}
 }
 async function loadWeatherCache() {
+  if (weatherCacheMem !== undefined) return weatherCacheMem;
   try {
     const v2 = await getSettingJson("weather_cache_v2", null);
-    if (v2 && Array.isArray(v2.items)) return v2;
+    if (v2 && Array.isArray(v2.items)) return weatherCacheMem = v2;
     const old = await getSettingJson("weather_cache", null);
     if (old && typeof old.temp === "number" && weatherCities?.[0])
-      return { at: old.at || "", items: [{ name: weatherCities[0].name, temp: old.temp, code: old.code }] };
+      return weatherCacheMem = { at: old.at || "", items: [{ name: weatherCities[0].name, temp: old.temp, code: old.code }] };
   } catch (_) {}
-  return null;
+  return weatherCacheMem = null;
 }
 async function renderWeatherCard() {
   const body = cardBody("weather");
   if (!body) return;
   const now = new Date();
-  const week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][now.getDay()];
+  const week = (uiLang === "en"
+    ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"])[now.getDay()];
   await loadWeatherCities();
   const cache = await loadWeatherCache();
   const rows = weatherCityRows(weatherCities, cache?.items || []);
-  body.innerHTML = `
+  body.innerHTML = trHtml(`
     <div class="weather-head">
-      <div><span class="weather-date">${now.getMonth() + 1}月${now.getDate()}日</span>
+      <div><span class="weather-date">${uiLang === "en"
+        ? `${now.getMonth() + 1}/${now.getDate()}`
+        : `${now.getMonth() + 1}月${now.getDate()}日`}</span>
       <span class="weather-sub">${week} · ${lunarText(now)}</span></div>
       <button class="weather-refresh" id="weather-refresh" title="刷新全部城市天气">↻ 刷新</button>
     </div>
@@ -1413,7 +1503,7 @@ async function renderWeatherCard() {
           : `<button class="wc-retry" data-weather-retry="${i}" title="只重试${esc(r.name)}">重试</button>`}
       </li>`).join("")}</ul>`
     : '<p class="empty weather-empty">未设置城市，去设置里搜索添加</p>'}
-    <div class="weather-updated sub">${cache?.at ? `${relTime(cache.at)}更新 · ${rows.length} 个城市同时显示` : "点刷新获取各城市天气"}</div>`;
+    <div class="weather-updated sub">${cache?.at ? `${relTime(cache.at)}更新 · ${rows.length} 个城市同时显示` : "点刷新获取各城市天气"}</div>`);
   $("#weather-refresh").addEventListener("click", () => guard(() => refreshWeather()));
   body.querySelectorAll("[data-weather-retry]").forEach((b) =>
     b.addEventListener("click", () => guard(() => refreshWeather(Number(b.dataset.weatherRetry)))));
@@ -1450,6 +1540,7 @@ async function refreshWeather(onlyIndex = null) {
   }
   const cache = { at: fmt(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00",
     items: weatherCities.map((c) => merged.get(c.name)).filter((i) => i && typeof i.temp === "number") };
+  weatherCacheMem = cache;
   try { await setSettingJson("weather_cache_v2", cache); } catch (_) {}
   toast(onlyIndex == null ? `已更新 ${okCount}/${weatherCities.length} 个城市天气`
     : `${targets[0].name}天气已更新`);
@@ -1492,7 +1583,7 @@ async function loadProfile() {
     } catch (_) { /* 缩小失败保留原头像 */ }
   }
   avatarHtml($("#profile-avatar"), p);
-  $("#profile-name-view").textContent = p.name || "未设置姓名";
+  $("#profile-name-view").textContent = p.name || tr("未设置姓名");
   $("#profile-title-view").textContent = p.title || "";
   $("#profile-email-view").textContent = p.email || "";
   $("#profile-bio-view").textContent = p.bio || "";
@@ -1550,21 +1641,24 @@ let taskPage = 1;
 async function loadTasks() {
   const dueInput = $("#task-form").elements.due_date;
   if (!dueInput.value) dueInput.value = today(); // 添加任务默认今天，不选也按今天
-  await loadCustomCards(); // 关联便签下拉/失效判断需要最新卡片列表
-  syncTaskFormLinkFields();
   const f = $("#task-filter").value;
-  const p = await invoke("list_tasks", {
-    done: f === "" ? null : f === "1",
-    query: $("#task-query").value, page: taskPage, pageSize: 20,
-  });
-  $("#task-list").innerHTML = p.items.map((t) => `<li data-task-row="${t.id}">
+  // 自定义卡与任务列表并行拉取
+  const [, p] = await Promise.all([
+    loadCustomCards(), // 关联便签下拉/失效判断需要最新卡片列表
+    invoke("list_tasks", {
+      done: f === "" ? null : f === "1",
+      query: $("#task-query").value, page: taskPage, pageSize: 20,
+    }),
+  ]);
+  syncTaskFormLinkFields();
+  $("#task-list").innerHTML = trHtml(p.items.map((t) => `<li data-task-row="${t.id}">
     <input type="checkbox" data-task-done="${t.id}" ${t.done ? "checked" : ""}>
     <span class="grow ${t.done ? "done-text" : ""}">${esc(t.title)}
       ${t.notes ? `<span class="sub">— ${esc(t.notes)}</span>` : ""} ${taskLinkChip(t)}</span>
     ${priTag(t.priority)}${t.due_date ? `<span class="sub">日期 ${esc(t.due_date)}</span>` : '<span class="sub">无日期</span>'}
     <button class="ghost" data-task-edit="${t.id}" title="编辑任务/日期/关联">✎ 编辑</button>
     <button class="danger" data-task-del="${t.id}">删除</button></li>`).join("")
-    || '<li class="empty">暂无任务</li>';
+    || '<li class="empty">暂无任务</li>');
   $("#task-list").querySelectorAll("[data-task-link-open]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       const t = p.items.find((x) => x.id === Number(b.dataset.taskLinkOpen));
@@ -1576,7 +1670,9 @@ async function loadTasks() {
       if (t) toggleTaskEdit(b.closest("[data-task-row]"), t, loadTasks);
     }));
   const pages = Math.max(1, Math.ceil(p.total / p.page_size));
-  $("#task-info").textContent = `第 ${p.page} / ${pages} 页，共 ${p.total} 条`;
+  $("#task-info").textContent = uiLang === "en"
+    ? `Page ${p.page} / ${pages}, ${p.total} total`
+    : `第 ${p.page} / ${pages} 页，共 ${p.total} 条`;
   bindTaskCheckboxes($("#task-list"), loadTasks);
   $("#task-list").querySelectorAll("[data-task-del]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
@@ -1590,8 +1686,8 @@ function syncTaskFormLinkFields() {
   const noteSel = form.elements.link_target_note;
   const notes = customCards.filter((c) => c.kind === "note");
   const cur = noteSel.value;
-  noteSel.innerHTML = '<option value="">选择便签卡…</option>' +
-    notes.map((c) => `<option value="${c.id}">📝 ${esc(c.title)}</option>`).join("");
+  noteSel.innerHTML = trHtml('<option value="">选择便签卡…</option>' +
+    notes.map((c) => `<option value="${c.id}">📝 ${esc(c.title)}</option>`).join(""));
   noteSel.value = [...noteSel.options].some((o) => o.value === cur) ? cur : "";
 }
 $("#task-form").elements.link_kind.addEventListener("change", syncTaskFormLinkFields);
@@ -1611,7 +1707,12 @@ $("#task-form").addEventListener("submit", (e) => {
   });
 });
 $("#task-filter").addEventListener("change", () => { taskPage = 1; guard(loadTasks); });
-$("#task-query").addEventListener("input", () => { taskPage = 1; guard(loadTasks); });
+let taskQueryTimer = null;
+$("#task-query").addEventListener("input", () => { // 输入防抖，避免每键一次 IPC+查询
+  taskPage = 1;
+  clearTimeout(taskQueryTimer);
+  taskQueryTimer = setTimeout(() => guard(loadTasks), 150);
+});
 $("#task-prev").addEventListener("click", () => { if (taskPage > 1) { taskPage--; guard(loadTasks); } });
 $("#task-next").addEventListener("click", () => { taskPage++; guard(loadTasks); });
 loaders.tasks = loadTasks;
@@ -1636,6 +1737,7 @@ function rangeParams() {
   return {
     start: $("#range-start").value, end: $("#range-end").value,
     status: $("#range-status").value, project: $("#range-project").value,
+    lang: uiLang,
   };
 }
 async function loadRange() {
@@ -1644,27 +1746,31 @@ async function loadRange() {
     $("#range-start").value = w.start;
     $("#range-end").value = w.end;
   }
-  // 项目下拉：全部项目 + 未分类 + 已有项目（保留当前选择）
+  // 项目下拉与区间报告并行拉取
+  const [projects, r] = await Promise.all([
+    invoke("list_projects").catch(() => []),
+    invoke("range_report", rangeParams()),
+  ]);
   try {
-    const projects = await invoke("list_projects");
     const sel = $("#range-project");
     const cur = sel.value;
-    sel.innerHTML = '<option value="">全部项目</option><option value="__none__">未分类</option>' +
-      projects.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+    sel.innerHTML = trHtml('<option value="">全部项目</option><option value="__none__">未分类</option>' +
+      projects.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join(""));
     sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
   } catch (_) {}
-  const r = await invoke("range_report", rangeParams());
   rangeMarkdown = r.markdown;
-  $("#range-summary").textContent =
-    `${r.start} ~ ${r.end} · 记录 ${r.record_count} 条（已完成 ${r.done_count} / 进行中 ${r.doing_count}）` +
-    ` · 未完成任务 ${r.pending_task_count} 条 · 共 ${r.total_hours.toFixed(1)} 小时`;
-  $("#range-list").innerHTML = r.entries.map((e) => `<li>
+  $("#range-summary").textContent = uiLang === "en"
+    ? `${r.start} ~ ${r.end} · ${r.record_count} records (done ${r.done_count} / in progress ${r.doing_count})` +
+      ` · ${r.pending_task_count} pending tasks · ${r.total_hours.toFixed(1)} hours total`
+    : `${r.start} ~ ${r.end} · 记录 ${r.record_count} 条（已完成 ${r.done_count} / 进行中 ${r.doing_count}）` +
+      ` · 未完成任务 ${r.pending_task_count} 条 · 共 ${r.total_hours.toFixed(1)} 小时`;
+  $("#range-list").innerHTML = trHtml(r.entries.map((e) => `<li>
     <span class="sub">${esc(e.date)}</span>
-    <span class="tag">${esc(e.project || "未分类")}</span>
+    <span class="tag">${e.project ? esc(e.project) : tr("未分类")}</span>
     <span class="grow">${esc(e.title)}</span>
     <span class="sub">${e.hours == null ? "任务" : e.hours + "h"} · ${
       e.status === "done" ? "已完成" : e.status === "doing" ? "进行中" : "未完成"}</span></li>`).join("")
-    || '<li class="empty">该区间暂无符合条件的工作记录</li>';
+    || '<li class="empty">该区间暂无符合条件的工作记录</li>');
   $("#range-md").textContent = r.markdown;
 }
 document.querySelectorAll("[data-range-preset]").forEach((b) =>
@@ -1691,11 +1797,11 @@ loaders.range = loadRange;
 function renderWeatherCityList() {
   const ul = $("#weather-city-list");
   if (!ul) return;
-  ul.innerHTML = (weatherCities || []).map((c, i) => `<li>
+  ul.innerHTML = trHtml((weatherCities || []).map((c, i) => `<li>
     <span class="grow" title="${esc(c.name)}">${esc(c.name)}</span>
-    <span class="sub">第 ${i + 1} 行</span>
+    <span class="sub">${uiLang === "en" ? `Row ${i + 1}` : `第 ${i + 1} 行`}</span>
     <button type="button" class="ghost" data-weather-del="${i}" aria-label="删除${esc(c.name)}">删除</button></li>`).join("")
-    || '<li class="empty">还没有城市，在下面搜索添加</li>';
+    || '<li class="empty">还没有城市，在下面搜索添加</li>');
   ul.querySelectorAll("[data-weather-del]").forEach((b) =>
     b.addEventListener("click", () => guard(async () => {
       weatherCities = removeWeatherCity(weatherCities, Number(b.dataset.weatherDel));
@@ -1704,10 +1810,13 @@ function renderWeatherCityList() {
 }
 async function loadSettings() {
   try {
-    $("#db-path").textContent = await invoke("db_path");
-    await loadWeatherCities();
+    const [dbPath] = await Promise.all([
+      invoke("db_path"), loadWeatherCities(), loadCardStyle(),
+    ]);
+    $("#db-path").textContent = dbPath;
+    const langSel = $("#ui-language");
+    if (langSel) langSel.value = uiLang;
     renderWeatherCityList();
-    await loadCardStyle();
     $("#global-opacity").value = transparencyOf(cardStyle.globalOpacity);
     $("#global-opacity-value").textContent = $("#global-opacity").value + "%";
     paintOpacityPreview($("#global-opacity-preview"), cardStyle.globalOpacity);
@@ -1719,21 +1828,21 @@ $("#weather-form").addEventListener("submit", (e) => {
     const name = e.target.elements.city.value.trim();
     const ul = $("#weather-search-results");
     if (!name) { toast("先输入城市名再搜索"); return; }
-    ul.innerHTML = '<li class="empty">正在搜索…</li>';
+    ul.innerHTML = trHtml('<li class="empty">正在搜索…</li>');
     const { results, error } = await searchGeocoding(name);
     if (error) {
-      ul.innerHTML = `<li class="empty">${esc(error)}</li>`;
+      ul.innerHTML = trHtml(`<li class="empty">${esc(tr(error))}</li>`);
       toast(error);
       return;
     }
     if (!results.length) {
-      ul.innerHTML = '<li class="empty">没搜到这个城市，换个名称试试</li>';
+      ul.innerHTML = trHtml('<li class="empty">没搜到这个城市，换个名称试试</li>');
       toast("没搜到这个城市，换个名称试试");
       return;
     }
-    ul.innerHTML = results.map((r, i) => `<li>
+    ul.innerHTML = trHtml(results.map((r, i) => `<li>
       <span class="grow">${esc(r.label)}</span>
-      <button type="button" class="ghost" data-weather-pick="${i}">添加</button></li>`).join("");
+      <button type="button" class="ghost" data-weather-pick="${i}">添加</button></li>`).join(""));
     ul.querySelectorAll("[data-weather-pick]").forEach((b) =>
       b.addEventListener("click", () => guard(async () => {
         await loadWeatherCities();
@@ -1741,12 +1850,16 @@ $("#weather-form").addEventListener("submit", (e) => {
         if (r.error) { toast(r.error); return; }
         weatherCities = r.list;
         await saveWeatherCities(); renderWeatherCityList();
-        e.target.reset(); ul.innerHTML = "";
+        e.target.reset(); ul.innerHTML = trHtml("");
         renderWeatherCard(); toast("城市已添加，回首页点刷新");
       })));
   });
 });
 loaders.settings = loadSettings;
+$("#ui-language")?.addEventListener("change", (e) => guard(async () => {
+  await setLanguage(e.target.value);
+  toast("界面语言已保存");
+}));
 $("#global-opacity")?.addEventListener("input", (e) => {
   cardStyle.globalOpacity = opacityOfTransparency(e.target.value);
   $("#global-opacity-value").textContent = e.target.value + "%";
@@ -1759,7 +1872,11 @@ $("#global-opacity")?.addEventListener("change", () => guard(async () => {
 }));
 
 // ---------- 启动 ----------
-window.addEventListener("DOMContentLoaded", () => showView("home"));
+captureStaticI18n();
+window.addEventListener("DOMContentLoaded", async () => {
+  await Promise.all([loadLanguage(), loadBackground()]);
+  showView("home");
+});
 
 // ---------- 背景图 ----------
 let currentBgObjectUrl = ""; let currentBgDisplayUrl = ""; // 背景图 Blob URL：CSS 与预览共用同一份解码，不再常驻多 MB dataUrl 字符串
@@ -1849,4 +1966,3 @@ $("#bg-remove")?.addEventListener("click", () => guard(async () => {
   applyBackground("");
   toast("已恢复默认背景");
 }));
-loadBackground();

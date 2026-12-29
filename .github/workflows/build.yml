@@ -16,7 +16,11 @@ jobs:
       - name: core 单元测试
         run: cargo test -p workbench-core
       - name: 前端 JS 语法检查
-        run: node --check src/app.js
+        run: |
+          node --check src/app.js
+          node --check src/i18n.js
+      - name: 前端自测
+        run: node scripts/selftest.mjs
 
   build-macos:
     # macos-latest (arm64) pool is capacity-starved Dec 2026: jobs cancelled
@@ -35,11 +39,21 @@ jobs:
         run: cargo install tauri-cli --version "^2" --locked
       - name: 构建 macOS .app / .dmg
         run: cargo tauri build --target universal-apple-darwin --bundles app,dmg
-      - name: 校验 ad-hoc 签名（零费用，非 Apple 签名/公证）
+      - name: 校验英文包名/ad-hoc 签名/去隔离（零费用，非 Apple 签名/公证）
         run: |
-          APP=$(echo target/universal-apple-darwin/release/bundle/macos/*.app)
+          APP="target/universal-apple-darwin/release/bundle/macos/Personal Workbench.app"
+          test -d "$APP"
+          ls target/universal-apple-darwin/release/bundle/dmg/ | grep -i "Personal Workbench"
+          PLIST="$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST" | grep -Fx 'com.nexs-wang.personal-workbench'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$PLIST"
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | grep -E 'Signature|TeamIdentifier|flags'
+          xattr -w com.apple.quarantine '0081;00000000;Safari;' "$APP"
+          xattr -dr com.apple.quarantine "$APP"
+          if xattr -p com.apple.quarantine "$APP" 2>/dev/null; then echo 'quarantine still present'; exit 1; fi
+          codesign --verify --deep --strict "$APP"
+          spctl --assess --type execute --verbose "$APP" || echo 'spctl: not notarized (expected for ad-hoc)'
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:

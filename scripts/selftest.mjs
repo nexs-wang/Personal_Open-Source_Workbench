@@ -55,8 +55,8 @@ for (const sel of [".tile {",".link-card-btn",".cal-cell {"]) {
 ok("编辑提交从元素读kind", app.includes('const kind = $("#card-kind").value; // 编辑时') && !app.includes('const kind = fd.get("kind")'));
 ok("编辑文本payload取text字段", app.includes('kind === "note" || kind === "snippet") payload = { text: String(fd.get("text")) }'));
 // 13 编辑/创建按钮文字
-ok("创建按钮文字", html.includes('id="card-submit">创建</button>') && app.includes('$("#card-submit").textContent = "创建"'));
-ok("编辑按钮文字保存", app.includes('$("#card-submit").textContent = "保存"'));
+ok("创建按钮文字", html.includes('id="card-submit">创建</button>') && app.includes('$("#card-submit").textContent = tr("创建")'));
+ok("编辑按钮文字保存", app.includes('$("#card-submit").textContent = tr("保存")'));
 // 14 URL 协议默认 https、可切 http、编辑回填（抽取纯函数实测）
 ok("URL协议下拉默认https", app.includes('<option value="https" selected>https://</option>') && app.includes('<option value="http">http://</option>'));
 const fnSrc = app.slice(app.indexOf("function splitCardUrl"), app.indexOf("function refreshCardFields"));
@@ -450,5 +450,44 @@ ok("三端构建job", wf.includes("build-macos:") && wf.includes("build-windows:
 ok("三端产物命名", wf.includes("personal-workbench-macos")
   && wf.includes("personal-workbench-windows") && wf.includes("personal-workbench-linux"));
 ok("Windows文件夹关联路径", core.includes("win_abs"));
+
+// 任务24 英文包名+中英切换+Mac验证+性能
+ok("英文包名bundle id不变", conf.includes('"productName": "Personal Workbench"')
+  && conf.includes('"title": "Personal Workbench"')
+  && conf.includes('"identifier": "com.nexs-wang.personal-workbench"')
+  && html.includes("<title>Personal Workbench</title>"));
+ok("语言设置入口默认中文", html.includes('id="ui-language"')
+  && html.includes('<option value="zh" selected>中文</option>')
+  && html.includes('<option value="en">English</option>')
+  && app.includes('getSetting("ui_language")') && app.includes('setSetting("ui_language", uiLang)')
+  && app.includes('let uiLang = "zh"'));
+{
+  const i18n = readFileSync(root+"src/i18n.js","utf8");
+  const win = {};
+  new Function("window", i18n)(win);
+  const dict = win.WB_EN;
+  ok("词典覆盖核心界面", dict["本周任务列表"] === "This week's tasks"
+    && dict["导出工作记录"] === "Export work records"
+    && dict["设置"] === "Settings" && Object.keys(dict).length > 250);
+  // 实测 tr/esc：英文模式界面短语翻译，用户数据（esc 编码）不误译
+  const trSrc = app.slice(app.indexOf("let uiLang"), app.indexOf("function toast"));
+  const fns = new Function("window", trSrc + "; return { tr, esc, setLang: (v) => { uiLang = v; } };")({ WB_EN: dict });
+  ok("中文默认不翻译", fns.tr("本周任务列表") === "本周任务列表");
+  fns.setLang("en");
+  const userTitle = "已完成";
+  const htmlOut = fns.tr(`<span>已完成</span><span>${fns.esc(userTitle)}</span>`);
+  ok("英文界面翻译且用户数据不误译", fns.tr("本周任务列表") === "This week's tasks"
+    && htmlOut.includes("<span>Done</span>") && htmlOut.includes("&#x5df2;")
+    && !htmlOut.includes("<span>已完成</span>"));
+}
+ok("导出语言参数", app.includes("lang: uiLang") && tauri.includes("range_report_lang")
+  && core.includes("pub fn range_report_lang"));
+ok("Mac CI验证包名签名去隔离", wf.includes("Personal Workbench.app")
+  && wf.includes("CFBundleIdentifier") && wf.includes("codesign --verify --deep --strict")
+  && wf.includes("xattr -dr com.apple.quarantine") && wf.includes("spctl --assess"));
+ok("性能索引与FTS", core.includes("idx_tasks_list") && core.includes("tasks_fts")
+  && core.includes("tokenize='trigram'") && core.includes("PRAGMA user_version=1")
+  && core.includes("COUNT(*) OVER()"));
+ok("首屏并行加载", app.includes("Promise.all([") && app.includes("loadCustomCards(), loadCardStyle()"));
 
 console.log(`\nselftest: ${n} passed`);
