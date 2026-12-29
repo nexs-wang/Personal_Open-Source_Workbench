@@ -35,6 +35,11 @@ jobs:
         run: cargo install tauri-cli --version "^2" --locked
       - name: 构建 macOS .app / .dmg
         run: cargo tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: 校验 ad-hoc 签名（零费用，非 Apple 签名/公证）
+        run: |
+          APP=$(echo target/universal-apple-darwin/release/bundle/macos/*.app)
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E 'Signature|TeamIdentifier|flags'
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
