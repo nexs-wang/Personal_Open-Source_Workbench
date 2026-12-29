@@ -184,6 +184,7 @@ pub struct RangeReport {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    fts: bool, // tasks_fts (FTS5 trigram) 是否可用；不可用时搜索回退 LIKE
 }
 
 const SCHEMA: &str = "
@@ -200,8 +201,9 @@ CREATE TABLE IF NOT EXISTS tasks(
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
-CREATE INDEX IF NOT EXISTS idx_tasks_done_updated ON tasks(done, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_due_done ON tasks(due_date, done, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_list ON tasks(done, (due_date IS NULL), due_date, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at, done);
 CREATE TABLE IF NOT EXISTS records(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   date TEXT NOT NULL,
@@ -213,6 +215,7 @@ CREATE TABLE IF NOT EXISTS records(
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_records_project ON records(project);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS shortcuts(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,9 +233,25 @@ CREATE TABLE IF NOT EXISTS custom_cards(
   col TEXT NOT NULL DEFAULT 'left',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+  title, notes, content='tasks', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS tasks_fts_ai AFTER INSERT ON tasks BEGIN
+  INSERT INTO tasks_fts(rowid,title,notes) VALUES(new.id,new.title,new.notes);
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fts_ad AFTER DELETE ON tasks BEGIN
+  INSERT INTO tasks_fts(tasks_fts,rowid,title,notes) VALUES('delete',old.id,old.title,old.notes);
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fts_au AFTER UPDATE OF title,notes ON tasks BEGIN
+  INSERT INTO tasks_fts(tasks_fts,rowid,title,notes) VALUES('delete',old.id,old.title,old.notes);
+  INSERT INTO tasks_fts(rowid,title,notes) VALUES(new.id,new.title,new.notes);
+END;
+";
+/// 每次打开都要设的连接级 PRAGMA（不落盘）；建表/迁移由 user_version 门控只跑一次
+const PRAGMAS: &str = "
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
-PRAGMA cache_size=-512; -- 页缓存上限 512KB（默认 2MB），本地小库足够，省内存
+PRAGMA cache_size=-2048; -- 页缓存上限 2MB（SQLite 默认），大库查询少走磁盘
+PRAGMA temp_store=MEMORY; -- 排序/分组临时 B 树放内存
 ";
 
 impl Store {
@@ -241,16 +260,37 @@ impl Store {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let conn = Connection::open(path).map_err(db_err)?;
-        conn.execute_batch(SCHEMA).map_err(db_err)?;
-        Self::migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        let fts = Self::init(&conn)?;
+        Ok(Self { conn: Mutex::new(conn), fts })
     }
 
     pub fn open_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(db_err)?;
-        conn.execute_batch(SCHEMA).map_err(db_err)?;
-        Self::migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        let fts = Self::init(&conn)?;
+        Ok(Self { conn: Mutex::new(conn), fts })
+    }
+
+    /// 冷启动：user_version>=1 的库跳过建表/迁移（旧版每次打开跑全套 DDL+5 次
+    /// table_info）；旧库 user_version=0 首次打开补齐后置 1，数据原样保留。
+    fn init(conn: &Connection) -> Result<bool> {
+        conn.execute_batch(PRAGMAS).map_err(db_err)?;
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(db_err)?;
+        if v < 1 {
+            // 旧库已有任务时 FTS 外部内容表建完是空的，需 rebuild 一次
+            let had_fts: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='tasks_fts')",
+                [], |r| r.get(0)).unwrap_or(false);
+            conn.execute_batch(SCHEMA).map_err(db_err)?;
+            Self::migrate(conn)?;
+            if !had_fts {
+                let _ = conn.execute("INSERT INTO tasks_fts(tasks_fts) VALUES('rebuild')", []);
+            }
+            conn.execute_batch("PRAGMA user_version=1;").map_err(db_err)?;
+        }
+        let fts: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='tasks_fts')",
+            [], |r| r.get(0)).unwrap_or(false);
+        Ok(fts)
     }
 
     /// 旧库迁移：补列（已存在则跳过），旧数据原样保留
@@ -286,6 +326,9 @@ impl Store {
         }
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_records_task_id ON records(task_id) WHERE task_id IS NOT NULL",
+            []).map_err(db_err)?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_done_at ON tasks(done_at) WHERE done=1 AND done_at IS NOT NULL",
             []).map_err(db_err)?;
         Ok(())
     }
@@ -361,15 +404,22 @@ impl Store {
     }
 
     pub fn update_task(&self, id: i64, title: &str, notes: &str, priority: i64, due_date: Option<&str>) -> Result<()> {
-        // 旧签名保留关联不变（星标等局部更新不丢关联）
-        let cur = self.query_tasks("WHERE id=?", &[&id], 1, 0)?;
-        let cur = cur.first().ok_or("任务不存在")?;
-        self.update_task_with_link(id, title, notes, priority, due_date,
-            cur.link_kind.as_deref(), cur.link_target.as_deref())
+        // 旧签名保留关联不变（星标等局部更新不丢关联）；只查关联两列，不拉整行排序
+        let cur: Option<(Option<String>, Option<String>)> = self.lock().query_row(
+            "SELECT link_kind,link_target FROM tasks WHERE id=?1", params![id],
+            |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        let (lk, lt) = cur.ok_or("任务不存在")?;
+        self.update_task_inner(id, title, notes, priority, due_date,
+            lk.as_deref(), lt.as_deref(), Some((lk.clone(), lt.clone())))
     }
 
     pub fn update_task_with_link(&self, id: i64, title: &str, notes: &str, priority: i64, due_date: Option<&str>,
                                  link_kind: Option<&str>, link_target: Option<&str>) -> Result<()> {
+        self.update_task_inner(id, title, notes, priority, due_date, link_kind, link_target, None)
+    }
+    fn update_task_inner(&self, id: i64, title: &str, notes: &str, priority: i64, due_date: Option<&str>,
+                                 link_kind: Option<&str>, link_target: Option<&str>,
+                                 existing: Option<(Option<String>, Option<String>)>) -> Result<()> {
         if title.trim().is_empty() {
             return Err("任务标题不能为空".into());
         }
@@ -379,9 +429,12 @@ impl Store {
         let conn = self.lock();
         // 失效便签关联（卡已删）允许原样保留或移除，只拦新指向不存在的卡：
         // 若与现有值相同则跳过存在性校验，避免改个标题都被失效关联卡住。
-        let existing: Option<(Option<String>, Option<String>)> = conn.query_row(
-            "SELECT link_kind,link_target FROM tasks WHERE id=?1", params![id],
-            |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        let existing = match existing {
+            Some(e) => Some(e),
+            None => conn.query_row(
+                "SELECT link_kind,link_target FROM tasks WHERE id=?1", params![id],
+                |r| Ok((r.get(0)?, r.get(1)?))).ok(),
+        };
         let unchanged = existing.as_ref().map(|(k, t)| {
             k.as_deref() == link_kind.map(str::trim).filter(|x| !x.is_empty())
                 && t.as_deref() == link_target.map(str::trim).filter(|x| !x.is_empty())
@@ -430,14 +483,13 @@ impl Store {
                updated_at=datetime('now','localtime') WHERE id=?1",
             params![id]).map_err(db_err)?;
         let record_id = if with_record {
-            tx.execute(
+            Some(tx.query_row(
                 "INSERT INTO records(date,project,hours,status,content,task_id)
                  VALUES(?1,?2,?3,'done',?4,?5)
                  ON CONFLICT(task_id) WHERE task_id IS NOT NULL DO UPDATE SET
                    date=excluded.date, project=excluded.project, hours=excluded.hours,
-                   status='done', content=excluded.content",
-                params![date, project.trim(), hours, title, id]).map_err(db_err)?;
-            Some(tx.query_row("SELECT id FROM records WHERE task_id=?1", params![id], |r| r.get(0))
+                   status='done', content=excluded.content RETURNING id",
+                params![date, project.trim(), hours, title, id], |r| r.get(0))
                 .map_err(db_err)?)
         } else { None };
         tx.commit().map_err(db_err)?;
@@ -455,7 +507,7 @@ impl Store {
             "SELECT id,title,notes,priority,done,due_date,link_kind,link_target,done_at,created_at,updated_at FROM tasks {where_sql} \
              ORDER BY done ASC, (due_date IS NULL) ASC, due_date ASC, created_at DESC, id DESC LIMIT ? OFFSET ?"
         );
-        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
         let mut all: Vec<&dyn rusqlite::ToSql> = args.to_vec();
         all.push(&limit);
         all.push(&offset);
@@ -471,36 +523,114 @@ impl Store {
     }
 
     /// 分页任务列表；done=None 表示全部，query 为标题/备注关键词
+    fn list_tasks_fts(&self, done: Option<bool>, q: &str, page: i64, page_size: i64, offset: i64)
+        -> Option<Page<Task>> {
+        let phrase = format!("\"{}\"", q.replace('"', "\"\""));
+        let conn = self.lock();
+        let dv = done.map(|d| d as i64).unwrap_or(0);
+        // CROSS JOIN 固定 FTS 先行按 rowid 回表；IN 子查询会被规划器改成扫 done 索引
+        let total: i64 = match done {
+            Some(_) => conn.query_row(
+                "SELECT COUNT(*) FROM tasks_fts CROSS JOIN tasks ON tasks.id=tasks_fts.rowid \
+                 WHERE tasks_fts MATCH ?1 AND tasks.done=?2",
+                params![phrase, dv], |r| r.get(0)).ok()?,
+            None => conn.query_row(
+                "SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH ?1",
+                params![phrase], |r| r.get(0)).ok()?,
+        };
+        let sql = format!(
+            "SELECT tasks.id,tasks.title,tasks.notes,tasks.priority,tasks.done,tasks.due_date,\
+             tasks.link_kind,tasks.link_target,tasks.done_at,tasks.created_at,tasks.updated_at \
+             FROM tasks_fts CROSS JOIN tasks ON tasks.id=tasks_fts.rowid \
+             WHERE tasks_fts MATCH ? {} \
+             ORDER BY tasks.done ASC, (tasks.due_date IS NULL) ASC, tasks.due_date ASC, \
+             tasks.created_at DESC, tasks.id DESC LIMIT ? OFFSET ?",
+            if done.is_some() { "AND tasks.done=?" } else { "" });
+        let args: Vec<&dyn rusqlite::ToSql> = if done.is_some() {
+            vec![&phrase, &dv, &page_size, &offset]
+        } else { vec![&phrase, &page_size, &offset] };
+        let mut stmt = conn.prepare_cached(&sql).ok()?;
+        let rows = stmt.query_map(args.as_slice(), |r| {
+            Ok(Task {
+                id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, priority: r.get(3)?,
+                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?,
+                link_kind: r.get(6)?, link_target: r.get(7)?, done_at: r.get(8)?,
+                created_at: r.get(9)?, updated_at: r.get(10)?,
+            })
+        }).ok()?;
+        let items: Vec<Task> = rows.collect::<std::result::Result<_, _>>().ok()?;
+        Some(Page { items, total, page, page_size })
+    }
+
     pub fn list_tasks(&self, done: Option<bool>, query: &str, page: i64, page_size: i64) -> Result<Page<Task>> {
         let page = page.max(1);
         let page_size = page_size.clamp(1, 100);
-        let like = format!("%{}%", query.trim());
-        let (where_sql, total) = {
-            let conn = self.lock();
-            let (w, t) = match done {
-                Some(d) => {
-                    let t: i64 = conn.query_row(
-                        "SELECT COUNT(*) FROM tasks WHERE done=?1 AND (title LIKE ?2 OR notes LIKE ?2)",
-                        params![d as i64, like], |r| r.get(0)).map_err(db_err)?;
-                    ("WHERE done=? AND (title LIKE ? OR notes LIKE ?)", t)
-                }
-                None => {
-                    let t: i64 = conn.query_row(
-                        "SELECT COUNT(*) FROM tasks WHERE title LIKE ?1 OR notes LIKE ?1",
-                        params![like], |r| r.get(0)).map_err(db_err)?;
-                    ("WHERE title LIKE ? OR notes LIKE ?", t)
+        let q = query.trim();
+        let offset = (page - 1) * page_size;
+        if q.is_empty() {
+            // 空搜索不走 LIKE '%%' 全表扫：计数与排序都走 idx_tasks_list
+            let (where_sql, total) = {
+                let conn = self.lock();
+                match done {
+                    Some(d) => ("WHERE done=?", conn.query_row(
+                        "SELECT COUNT(*) FROM tasks WHERE done=?1",
+                        params![d as i64], |r| r.get::<_, i64>(0)).map_err(db_err)?),
+                    None => ("", conn.query_row(
+                        "SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0)).map_err(db_err)?),
                 }
             };
-            (w, t)
-        };
-        let items = match done {
-            Some(d) => {
-                let dv = d as i64;
-                self.query_tasks(where_sql, &[&dv, &like, &like], page_size, (page - 1) * page_size)?
+            let items = match done {
+                Some(d) => { let dv = d as i64;
+                    self.query_tasks(where_sql, &[&dv], page_size, offset)? }
+                None => self.query_tasks(where_sql, &[], page_size, offset)?,
+            };
+            return Ok(Page { items, total, page, page_size });
+        }
+        // >=3 字走 FTS5 trigram 子串索引（2 字 trigram 查不到，回退 LIKE 全扫）；
+        // FTS 报错（如纯标点短语）也回退 LIKE，功能不丢
+        if self.fts && q.chars().count() >= 3 {
+            if let Some(page) = self.list_tasks_fts(done, q, page, page_size, offset) {
+                return Ok(page);
             }
-            None => self.query_tasks(where_sql, &[&like, &like], page_size, (page - 1) * page_size)?,
+        }
+        // 关键词搜索：COUNT(*) OVER() 一次扫描同时拿总数与本页（旧版 count+items 两扫）
+        let like = format!("%{q}%");
+        let conn = self.lock();
+        let dv = done.map(|d| d as i64).unwrap_or(0);
+        let args: Vec<&dyn rusqlite::ToSql> = match done {
+            Some(_) => vec![&dv, &like, &like, &page_size, &offset],
+            None => vec![&like, &like, &page_size, &offset],
         };
-        Ok(Page { items, total, page, page_size })
+        let sql = format!(
+            "SELECT id,title,notes,priority,done,due_date,link_kind,link_target,done_at,created_at,updated_at,\
+             COUNT(*) OVER() FROM tasks {} \
+             ORDER BY done ASC, (due_date IS NULL) ASC, due_date ASC, created_at DESC, id DESC LIMIT ? OFFSET ?",
+            if done.is_some() { "WHERE done=? AND (title LIKE ? OR notes LIKE ?)" }
+            else { "WHERE title LIKE ? OR notes LIKE ?" });
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
+        let rows = stmt.query_map(args.as_slice(), |r| {
+            Ok((Task {
+                id: r.get(0)?, title: r.get(1)?, notes: r.get(2)?, priority: r.get(3)?,
+                done: r.get::<_, i64>(4)? != 0, due_date: r.get(5)?,
+                link_kind: r.get(6)?, link_target: r.get(7)?, done_at: r.get(8)?,
+                created_at: r.get(9)?, updated_at: r.get(10)?,
+            }, r.get::<_, i64>(11)?))
+        }).map_err(db_err)?;
+        let pairs: Vec<(Task, i64)> = rows.collect::<std::result::Result<_, _>>().map_err(db_err)?;
+        let total = match pairs.first() {
+            Some((_, t)) => *t,
+            None if offset == 0 => 0,
+            // 翻过末页时窗口计数无行可带，单独计数兜底（罕见路径）
+            None => match done {
+                Some(d) => conn.query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE done=?1 AND (title LIKE ?2 OR notes LIKE ?2)",
+                    params![d as i64, like], |r| r.get(0)).map_err(db_err)?,
+                None => conn.query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE title LIKE ?1 OR notes LIKE ?1",
+                    params![like], |r| r.get(0)).map_err(db_err)?,
+            },
+        };
+        Ok(Page { items: pairs.into_iter().map(|(t, _)| t).collect(), total, page, page_size })
     }
 
     // ----- 工作记录 -----
@@ -524,7 +654,7 @@ impl Store {
             "SELECT id,date,project,hours,status,content,task_id,created_at FROM records {where_sql} \
              ORDER BY date DESC, id DESC LIMIT ? OFFSET ?"
         );
-        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
         let mut all: Vec<&dyn rusqlite::ToSql> = args.to_vec();
         all.push(&limit);
         all.push(&offset);
@@ -580,7 +710,7 @@ impl Store {
     /// 已有项目名（非空、去重排序），供区间页项目筛选下拉
     pub fn list_projects(&self) -> Result<Vec<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT DISTINCT project FROM records WHERE project<>'' ORDER BY project ASC").map_err(db_err)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
@@ -592,6 +722,11 @@ impl Store {
     /// 任务取消完成後其关联记录失效，不再计入。项目筛选只作用于记录（任务无项目）：
     /// project 非空时任务不纳入；project="__none__" 表示未分类（project=''）。总工时只算记录。
     pub fn range_report(&self, start: &str, end: &str, status: &str, project: &str) -> Result<RangeReport> {
+        self.range_report_lang(start, end, status, project, "zh")
+    }
+    /// lang="en" 时导出 Markdown 标题/标签英文，用户标题/项目名原样不翻译
+    pub fn range_report_lang(&self, start: &str, end: &str, status: &str, project: &str, lang: &str) -> Result<RangeReport> {
+        let en = lang == "en";
         if parse_date(start)? > parse_date(end)? {
             return Err("开始日期不能晚于结束日期".into());
         }
@@ -602,14 +737,13 @@ impl Store {
             _ => return Err("状态筛选不合法".into()),
         };
         let project = project.trim();
-        let mut records = self.records_between(start, end)?;
-        // 取消完成的任务，其自动关联记录失效，不计入导出（任务本身按未完成口径出现）
-        if records.iter().any(|r| r.task_id.is_some()) {
-            let pending_ids: std::collections::HashSet<i64> = self
-                .query_tasks("WHERE done=0", &[], 10000, 0)?
-                .iter().map(|t| t.id).collect();
-            records.retain(|r| r.task_id.map_or(true, |tid| !pending_ids.contains(&tid)));
-        }
+        // 取消完成的任务，其自动关联记录失效，不计入导出（任务本身按未完成口径出现）；
+        // SQL 内 NOT EXISTS 过滤（旧版拉全部未完成任务到内存比对，大库导出主耗时）
+        let mut records = self.query_records(
+            "WHERE date>=? AND date<=? AND NOT EXISTS \
+             (SELECT 1 FROM tasks WHERE tasks.id=records.task_id AND tasks.done=0)",
+            &[&start, &end], 10000, 0)?;
+        records.reverse();
         records.retain(|r| {
             let status_ok = match status {
                 "done" => r.status == "done",
@@ -628,78 +762,108 @@ impl Store {
         } else { Vec::new() };
         // 已完成但无关联记录的任务（旧版跳过记录/直接勾选）：按完成日纳入导出，不丢已完成
         let done_tasks = if status != "pending" && project.is_empty() {
+            // done_at 范围谓词走 idx_tasks_done_at（substr 包裹走不了索引、全表扫）
+            let end_excl = add_days(end, 1)?;
             self.query_tasks(
-                "WHERE done=1 AND substr(done_at,1,10)>=? AND substr(done_at,1,10)<=? \
+                "WHERE done=1 AND done_at>=? AND done_at<? \
                  AND NOT EXISTS (SELECT 1 FROM records WHERE records.task_id=tasks.id)",
-                &[&start, &end], 10000, 0)?
+                &[&start, &end_excl], 10000, 0)?
         } else { Vec::new() };
 
         let total_hours: f64 = records.iter().map(|r| r.hours).sum();
-        let done_count = records.iter().filter(|r| r.status == "done").count() as i64
-            + done_tasks.len() as i64;
-        let doing_count = records.len() as i64
-            - records.iter().filter(|r| r.status == "done").count() as i64;
+        let done_rec = records.iter().filter(|r| r.status == "done").count() as i64;
+        let done_count = done_rec + done_tasks.len() as i64;
+        let doing_count = records.len() as i64 - done_rec;
         let record_count = records.len() as i64 + done_tasks.len() as i64;
-
-        let mut entries: Vec<RangeEntry> = records.iter().map(|r| RangeEntry {
-            date: r.date.clone(), kind: "record".into(), title: r.content.clone(),
-            project: r.project.clone(), hours: Some(r.hours), status: r.status.clone(),
-        }).collect();
-        entries.extend(pending_tasks.iter().map(|t| RangeEntry {
-            date: t.due_date.clone().unwrap_or_default(), kind: "task".into(),
-            title: t.title.clone(), project: String::new(), hours: None, status: "pending".into(),
-        }));
-        entries.extend(done_tasks.iter().map(|t| RangeEntry {
-            date: t.done_at.clone().unwrap_or_default().chars().take(10).collect(),
-            kind: "task".into(), title: t.title.clone(), project: String::new(),
-            hours: None, status: "done".into(),
-        }));
-        entries.sort_by(|a, b| a.date.cmp(&b.date).then(a.kind.cmp(&b.kind)));
+        let pending_task_count = pending_tasks.len() as i64;
 
         let mut by_project: BTreeMap<String, (f64, i64)> = BTreeMap::new();
         for r in &records {
-            let key = if r.project.is_empty() { "未分类".to_string() } else { r.project.clone() };
-            let e = by_project.entry(key).or_default();
-            e.0 += r.hours;
-            e.1 += 1;
+            let key = if r.project.is_empty() {
+                if en { "Uncategorised" } else { "未分类" }
+            } else { &r.project };
+            match by_project.get_mut(key) {
+                Some(e) => { e.0 += r.hours; e.1 += 1; }
+                None => { by_project.insert(key.to_string(), (r.hours, 1)); }
+            }
         }
         let mut projects: Vec<_> = by_project.into_iter().collect();
         projects.sort_by(|a, b| b.1.0.partial_cmp(&a.1.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        let status_label = match status { "done" => "已完成", "pending" => "未完成", _ => "全部" };
-        let mut md = format!("# 工作记录（{start} ~ {end}）\n\n");
-        md.push_str(&format!(
-            "- 筛选：{status_label}{}\n- 工作记录：{} 条（已完成 {} / 进行中 {}）\n- 未完成任务：{} 条\n- 总工时：{:.1} 小时\n",
-            if project.is_empty() { String::new() }
-            else if project == "__none__" { " · 项目：未分类".to_string() }
-            else { format!(" · 项目：{project}") },
-            record_count, done_count, doing_count, pending_tasks.len(), total_hours));
+        // into_iter 移动字段，避免每条记录/任务整串 clone
+        let mut entries: Vec<RangeEntry> = records.into_iter().map(|r| RangeEntry {
+            date: r.date, kind: "record".into(), title: r.content,
+            project: r.project, hours: Some(r.hours), status: r.status,
+        }).collect();
+        entries.extend(pending_tasks.into_iter().map(|t| RangeEntry {
+            date: t.due_date.unwrap_or_default(), kind: "task".into(),
+            title: t.title, project: String::new(), hours: None, status: "pending".into(),
+        }));
+        entries.extend(done_tasks.into_iter().map(|t| RangeEntry {
+            date: t.done_at.unwrap_or_default().chars().take(10).collect(),
+            kind: "task".into(), title: t.title, project: String::new(),
+            hours: None, status: "done".into(),
+        }));
+        entries.sort_by(|a, b| a.date.cmp(&b.date).then(a.kind.cmp(&b.kind)));
+
+        let status_label = match (en, status) {
+            (true, "done") => "Done", (true, "pending") => "Pending", (true, _) => "All",
+            (false, "done") => "已完成", (false, "pending") => "未完成", (false, _) => "全部",
+        };
+        let proj_label = if project.is_empty() { String::new() }
+            else if project == "__none__" {
+                if en { " · Project: Uncategorised".into() } else { " · 项目：未分类".into() }
+            } else if en { format!(" · Project: {project}") }
+            else { format!(" · 项目：{project}") };
+        let mut md = if en {
+            format!("# Work records ({start} ~ {end})\n\n- Filter: {status_label}{proj_label}\n\
+                     - Work records: {record_count} (done {done_count} / in progress {doing_count})\n\
+                     - Pending tasks: {pending_task_count}\n- Total: {total_hours:.1} hours\n")
+        } else {
+            format!("# 工作记录（{start} ~ {end}）\n\n- 筛选：{status_label}{proj_label}\n\
+                     - 工作记录：{record_count} 条（已完成 {done_count} / 进行中 {doing_count}）\n\
+                     - 未完成任务：{pending_task_count} 条\n- 总工时：{total_hours:.1} 小时\n")
+        };
         if entries.is_empty() {
-            md.push_str("\n该区间暂无符合条件的工作记录。\n");
+            md.push_str(if en { "\nNo work records match this range.\n" }
+                        else { "\n该区间暂无符合条件的工作记录。\n" });
         } else {
             if !projects.is_empty() {
-                md.push_str("\n## 项目投入\n\n");
+                md.push_str(if en { "\n## By project\n\n" } else { "\n## 项目投入\n\n" });
                 for (name, (hours, count)) in &projects {
                     let pct = if total_hours > 0.0 { hours / total_hours * 100.0 } else { 0.0 };
-                    md.push_str(&format!("- {name}：{hours:.1} 小时（{pct:.0}%），{count} 条\n"));
+                    if en {
+                        md.push_str(&format!("- {name}: {hours:.1} hours ({pct:.0}%), {count} entries\n"));
+                    } else {
+                        md.push_str(&format!("- {name}：{hours:.1} 小时（{pct:.0}%），{count} 条\n"));
+                    }
                 }
             }
-            md.push_str("\n## 明细\n");
+            md.push_str(if en { "\n## Details\n" } else { "\n## 明细\n" });
             let mut cur = String::new();
             for e in &entries {
                 if e.date != cur {
                     cur = e.date.clone();
                     md.push_str(&format!("\n### {cur}\n\n"));
                 }
-                let mark = match e.status.as_str() {
-                    "done" => "已完成", "doing" => "进行中", _ => "未完成",
+                let mark = match (en, e.status.as_str()) {
+                    (true, "done") => "done", (true, "doing") => "in progress", (true, _) => "pending",
+                    (false, "done") => "已完成", (false, "doing") => "进行中", (false, _) => "未完成",
                 };
                 let proj = if e.project.is_empty() { String::new() } else { format!("[{}] ", e.project) };
                 match e.hours {
-                    Some(h) => md.push_str(&format!("- {proj}{}（{:.1}h，{mark}）\n", e.title, h)),
-                    None if e.status == "done" =>
-                        md.push_str(&format!("- {proj}{}（任务，{mark}）\n", e.title)),
-                    None => md.push_str(&format!("- {proj}{}（任务，截止 {}，{mark}）\n", e.title, e.date)),
+                    Some(h) => {
+                        if en { md.push_str(&format!("- {proj}{} ({:.1}h, {mark})\n", e.title, h)); }
+                        else { md.push_str(&format!("- {proj}{}（{:.1}h，{mark}）\n", e.title, h)); }
+                    }
+                    None if e.status == "done" => {
+                        if en { md.push_str(&format!("- {proj}{} (task, {mark})\n", e.title)); }
+                        else { md.push_str(&format!("- {proj}{}（任务，{mark}）\n", e.title)); }
+                    }
+                    None => {
+                        if en { md.push_str(&format!("- {proj}{} (task, due {}, {mark})\n", e.title, e.date)); }
+                        else { md.push_str(&format!("- {proj}{}（任务，截止 {}，{mark}）\n", e.title, e.date)); }
+                    }
                 }
             }
         }
@@ -707,7 +871,7 @@ impl Store {
             start: start.to_string(), end: end.to_string(),
             status: status.to_string(), project: project.to_string(),
             total_hours, record_count,
-            done_count, doing_count, pending_task_count: pending_tasks.len() as i64,
+            done_count, doing_count, pending_task_count,
             entries, markdown: md,
         })
     }
@@ -851,31 +1015,54 @@ impl Store {
     /// 日历月统计：created=当天创建数，completed=当天完成数(done_at)，pending=当天创建且未完成数
     pub fn calendar_stats(&self, year:i64, month:u32) -> Result<Vec<DayTaskStat>> {
         if !(1..=12).contains(&month) { return Err("月份不合法".into()); }
-        let prefix = format!("{year:04}-{month:02}");
+        // 范围谓词走 created_at/done_at 索引（旧版 substr 包裹全表扫两遍）
+        let start = format!("{year:04}-{month:02}-01");
+        let end = if month == 12 { format!("{:04}-01-01", year + 1) }
+                  else { format!("{year:04}-{:02}-01", month + 1) };
         let conn=self.lock();
-        let mut stmt=conn.prepare(
-          "SELECT d, SUM(created), SUM(completed), SUM(pending) FROM (
-             SELECT substr(created_at,1,10) d, 1 created, 0 completed, CASE WHEN done=0 THEN 1 ELSE 0 END pending FROM tasks
-             UNION ALL
-             SELECT substr(done_at,1,10) d, 0, 1, 0 FROM tasks WHERE done=1 AND done_at IS NOT NULL
-           ) WHERE substr(d,1,7)=?1 GROUP BY d ORDER BY d").map_err(db_err)?;
-        let rows=stmt.query_map(params![prefix],|r|Ok(DayTaskStat{date:r.get(0)?,created:r.get(1)?,completed:r.get(2)?,pending:r.get(3)?})).map_err(db_err)?;
-        rows.collect::<std::result::Result<_,_>>().map_err(db_err)
+        let mut map: BTreeMap<String, DayTaskStat> = BTreeMap::new();
+        {
+            let mut stmt=conn.prepare_cached(
+              "SELECT substr(created_at,1,10), COUNT(*), SUM(CASE WHEN done=0 THEN 1 ELSE 0 END) \
+               FROM tasks WHERE created_at>=?1 AND created_at<?2 GROUP BY 1").map_err(db_err)?;
+            let rows=stmt.query_map(params![start, end],|r|Ok((
+                r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?))).map_err(db_err)?;
+            for row in rows {
+                let (date, created, pending) = row.map_err(db_err)?;
+                map.insert(date.clone(), DayTaskStat { date, created, completed: 0, pending });
+            }
+        }
+        {
+            let mut stmt=conn.prepare_cached(
+              "SELECT substr(done_at,1,10), COUNT(*) FROM tasks \
+               WHERE done=1 AND done_at>=?1 AND done_at<?2 GROUP BY 1").map_err(db_err)?;
+            let rows=stmt.query_map(params![start, end],|r|Ok((
+                r.get::<_,String>(0)?, r.get::<_,i64>(1)?))).map_err(db_err)?;
+            for row in rows {
+                let (date, completed) = row.map_err(db_err)?;
+                map.entry(date.clone())
+                    .or_insert(DayTaskStat { date, created: 0, completed: 0, pending: 0 })
+                    .completed = completed;
+            }
+        }
+        Ok(map.into_values().collect())
     }
     pub fn tasks_on_date(&self, date:&str) -> Result<Vec<Task>> {
         parse_date(date)?;
+        let next = add_days(date, 1)?;
         let conn=self.lock();
-        let mut stmt=conn.prepare(
+        let mut stmt=conn.prepare_cached(
           "SELECT id,title,notes,priority,done,due_date,link_kind,link_target,done_at,created_at,updated_at FROM tasks
-           WHERE substr(created_at,1,10)=?1 OR due_date=?1 OR (done=1 AND substr(done_at,1,10)=?1)
+           WHERE (created_at>=?1 AND created_at<?2) OR due_date=?1
+              OR (done=1 AND done_at>=?1 AND done_at<?2)
            ORDER BY done ASC, id DESC LIMIT 100").map_err(db_err)?;
-        let rows=stmt.query_map(params![date],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,link_kind:r.get(6)?,link_target:r.get(7)?,done_at:r.get(8)?,created_at:r.get(9)?,updated_at:r.get(10)?})).map_err(db_err)?;
+        let rows=stmt.query_map(params![date, next],|r|Ok(Task{id:r.get(0)?,title:r.get(1)?,notes:r.get(2)?,priority:r.get(3)?,done:r.get::<_,i64>(4)?!=0,due_date:r.get(5)?,link_kind:r.get(6)?,link_target:r.get(7)?,done_at:r.get(8)?,created_at:r.get(9)?,updated_at:r.get(10)?})).map_err(db_err)?;
         rows.collect::<std::result::Result<_,_>>().map_err(db_err)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT value FROM settings WHERE key=?1").map_err(db_err)?;
+        let mut stmt = conn.prepare_cached("SELECT value FROM settings WHERE key=?1").map_err(db_err)?;
         let mut rows = stmt.query(params![key]).map_err(db_err)?;
         match rows.next().map_err(db_err)? {
             Some(row) => Ok(Some(row.get(0).map_err(db_err)?)),
@@ -893,14 +1080,27 @@ impl Store {
 
     // ----- 个人信息 -----
     pub fn get_profile(&self) -> Result<Profile> {
-        let g = |k: &str| self.get_setting(k).map(|v| v.unwrap_or_default());
-        Ok(Profile {
-            name: g("profile_name")?,
-            title: g("profile_title")?,
-            email: g("profile_email")?,
-            bio: g("profile_bio")?,
-            avatar: g("profile_avatar")?,
-        })
+        // 一次查询取齐 5 个键（旧版 5 次 prepare+查询，首页每次加载都跑）
+        let conn = self.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT key,value FROM settings WHERE key IN \
+             ('profile_name','profile_title','profile_email','profile_bio','profile_avatar')")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(db_err)?;
+        let mut p = Profile::default();
+        for row in rows {
+            let (k, v) = row.map_err(db_err)?;
+            match k.as_str() {
+                "profile_name" => p.name = v,
+                "profile_title" => p.title = v,
+                "profile_email" => p.email = v,
+                "profile_bio" => p.bio = v,
+                "profile_avatar" => p.avatar = v,
+                _ => {}
+            }
+        }
+        Ok(p)
     }
 
     pub fn set_profile(&self, p: &Profile) -> Result<()> {
@@ -920,11 +1120,17 @@ impl Store {
                 return Err("头像不能超过 512KB".into());
             }
         }
-        self.set_setting("profile_name", p.name.trim())?;
-        self.set_setting("profile_title", p.title.trim())?;
-        self.set_setting("profile_email", p.email.trim())?;
-        self.set_setting("profile_bio", p.bio.trim())?;
-        self.set_setting("profile_avatar", &p.avatar)?;
+        // 5 键一个事务落盘（旧版 5 次自动提交）
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(db_err)?;
+        for (k, v) in [("profile_name", p.name.trim()), ("profile_title", p.title.trim()),
+                       ("profile_email", p.email.trim()), ("profile_bio", p.bio.trim()),
+                       ("profile_avatar", p.avatar.as_str())] {
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+                params![k, v]).map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
         Ok(())
     }
 }
@@ -1292,5 +1498,50 @@ mod tests {
         s.update_task_with_link(plain, "改标题", "", 1, None, None, None).unwrap();
         assert!(s.list_tasks(None, "改标题", 1, 10).unwrap().items[0].link_kind.is_none());
         let _ = f;
+    }
+
+    #[test]
+    fn range_report_en_labels_user_data_untouched_and_reopen() {
+        let s = Store::open_memory().unwrap();
+        s.add_record("2026-12-23", "项目A", 2.0, "done", "写需求文档").unwrap();
+        s.add_task("区间内未完成", "", 1, Some("2026-12-25")).unwrap();
+        let en = s.range_report_lang("2026-12-21", "2026-12-27", "all", "", "en").unwrap();
+        assert!(en.markdown.contains("# Work records (2026-12-21 ~ 2026-12-27)"));
+        assert!(en.markdown.contains("写需求文档 (2.0h, done)")); // 用户数据不翻译
+        assert!(en.markdown.contains("区间内未完成 (task, due 2026-12-25, pending)"));
+        assert!(en.markdown.contains("[项目A]"));
+        let zh = s.range_report("2026-12-21", "2026-12-27", "all", "").unwrap();
+        assert!(zh.markdown.contains("# 工作记录（2026-12-21 ~ 2026-12-27）"));
+        // 搜索翻过末页总数仍正确（窗口计数兜底）
+        assert_eq!(s.list_tasks(None, "区间内", 5, 10).unwrap().total, 1);
+        assert!(s.list_tasks(None, "区间内", 5, 10).unwrap().items.is_empty());
+        // 重开已迁移库（user_version 门控）数据保留
+        let dir = std::env::temp_dir().join(format!("workbench-reopen-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = dir.join("w.db");
+        { let s1 = Store::open(&db).unwrap();
+          s1.add_task("保留我", "", 1, None).unwrap(); }
+        let s2 = Store::open(&db).unwrap();
+        assert_eq!(s2.list_tasks(None, "", 1, 10).unwrap().total, 1);
+        drop(s2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fts_search_sync_and_fallback() {
+        let s = Store::open_memory().unwrap();
+        let a = s.add_task("Alpha 报告 100%", "", 1, None).unwrap();
+        s.add_task("beta 报告", "", 1, None).unwrap();
+        // >=3 字 FTS：ASCII 大小写不敏感、% 按字面
+        assert_eq!(s.list_tasks(None, "alpha", 1, 10).unwrap().total, 1);
+        assert_eq!(s.list_tasks(None, "100%", 1, 10).unwrap().total, 1);
+        // 2 字回退 LIKE
+        assert_eq!(s.list_tasks(None, "报告", 1, 10).unwrap().total, 2);
+        // 改名/删除后索引同步
+        s.update_task(a, "Gamma 总结", "", 1, None).unwrap();
+        assert_eq!(s.list_tasks(None, "alpha", 1, 10).unwrap().total, 0);
+        assert_eq!(s.list_tasks(None, "gamma", 1, 10).unwrap().total, 1);
+        s.delete_task(a).unwrap();
+        assert_eq!(s.list_tasks(None, "gamma", 1, 10).unwrap().total, 0);
     }
 }

@@ -16,7 +16,7 @@ A small desktop workbench app: manage this week's tasks, log your work, check th
    - If there is no Open option or it is still blocked (common on macOS 15 and later): try opening it once, then go to System Settings → Privacy & Security, find the blocked-app notice for this app near the bottom, click "Open Anyway", confirm with your password, then click Open.
    - Or remove the quarantine flag in Terminal, then open it normally:
      ```bash
-     xattr -dr com.apple.quarantine "/Applications/个人工作台.app"
+     xattr -dr com.apple.quarantine "/Applications/Personal Workbench.app"
      ```
 
 ### Windows
@@ -74,6 +74,7 @@ sudo apt install ./personal-workbench_0.0.1_amd64.deb
 ### Settings
 
 - Settings manages weather cities, background image, and global transparency, and shows the database path.
+- The interface language can be switched between Chinese and English in Settings (Chinese by default); only interface text changes — your tasks, notes, and other data are never translated. The app is named Personal Workbench; the data directory is unchanged, so upgrading keeps your data.
 
 ## Data storage
 
