@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""用标准库生成应用图标 PNG（蓝底白勾），避免仓库提交二进制文件。"""
+"""用标准库生成应用图标 PNG（蓝底白勾）。
+
+生成的 PNG 已提交进仓库（src-tauri/icons/），干净克隆可直接编译运行，
+无需先跑本脚本。改图标设计时重跑本脚本，并把新 PNG 一起提交。
+"""
 import struct, zlib, os
 
 def chunk(tag, data):

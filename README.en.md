@@ -80,6 +80,19 @@ sudo apt install ./personal-workbench_0.0.1_amd64.deb
 
 Everything is stored locally in a SQLite database, `workbench.db` (Settings shows the full path; on macOS it lives in `~/Library/Application Support/com.nexs-wang.personal-workbench/`). To back up, copy that file. Uninstalling the app does not delete your data.
 
+## Local development
+
+The app icons (the PNGs under `src-tauri/icons/`) are committed to the repository, so a clean clone builds and runs directly — no icon-generation step needed. With Rust and the Tauri CLI installed:
+
+```bash
+git clone https://github.com/nexs-wang/Personal_Open-Source_Workbench.git
+cd Personal_Open-Source_Workbench
+cargo install tauri-cli --version "^2" --locked   # first time only
+cargo tauri dev
+```
+
+To change the icon design, run `python3 scripts/make_icons.py` and commit the regenerated PNGs.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

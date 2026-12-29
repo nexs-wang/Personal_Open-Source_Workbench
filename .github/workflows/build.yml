@@ -33,8 +33,6 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: swatinem/rust-cache@v2
-      - name: 生成图标（仓库不提交二进制）
-        run: python3 scripts/make_icons.py
       - name: 安装 Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: 构建 macOS .app / .dmg
@@ -69,8 +67,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
-      - name: 生成图标（仓库不提交二进制）
-        run: python scripts/make_icons.py
       - name: 安装 Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: 生成 Windows 图标 ico
@@ -94,8 +90,6 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev build-essential curl wget file libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
-      - name: 生成图标（仓库不提交二进制）
-        run: python3 scripts/make_icons.py
       - name: 安装 Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
       - name: 构建 Linux deb 包

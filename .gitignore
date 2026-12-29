@@ -7,4 +7,3 @@ node_modules/
 *.db-wal
 *.db-shm
 src-tauri/gen/
-src-tauri/icons/*.png

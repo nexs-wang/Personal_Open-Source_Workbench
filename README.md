@@ -80,6 +80,19 @@ sudo apt install ./personal-workbench_0.0.1_amd64.deb
 
 所有数据保存在本机 SQLite 数据库 `workbench.db`（设置页显示完整路径；macOS 在 `~/Library/Application Support/com.nexs-wang.personal-workbench/`）。备份就是拷贝这个文件；卸载应用不会自动删除数据。
 
+## 本地开发
+
+应用图标（`src-tauri/icons/` 下的 PNG）已提交进仓库，干净克隆后无需先生成图标，装好 Rust 与 Tauri CLI 即可直接运行：
+
+```bash
+git clone https://github.com/nexs-wang/Personal_Open-Source_Workbench.git
+cd Personal_Open-Source_Workbench
+cargo install tauri-cli --version "^2" --locked   # 首次需要
+cargo tauri dev
+```
+
+改图标设计时运行 `python3 scripts/make_icons.py` 重新生成，并把新 PNG 一起提交。
+
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
