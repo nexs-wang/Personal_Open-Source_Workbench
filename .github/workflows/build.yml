@@ -52,13 +52,13 @@ jobs:
           if xattr -p com.apple.quarantine "$APP" 2>/dev/null; then echo 'quarantine still present'; exit 1; fi
           codesign --verify --deep --strict "$APP"
           spctl --assess --type execute --verbose "$APP" || echo 'spctl: not notarized (expected for ad-hoc)'
-      - name: 上传构建产物
+      # 只传 dmg：同时传裸 .app 会让 zip 里 App 落在 macos/ 子目录，
+      # 与 README「打开 dmg 拖到应用程序」的路径不一致（去隔离命令跑空）。
+      - name: 上传构建产物（仅 dmg）
         uses: actions/upload-artifact@v4
         with:
           name: personal-workbench-macos
-          path: |
-            target/universal-apple-darwin/release/bundle/macos/*.app
-            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   build-windows:
