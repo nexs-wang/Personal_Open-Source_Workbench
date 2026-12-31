@@ -10,7 +10,7 @@
 
 ### macOS
 
-1. 下载 macOS 包（`.zip` 里是 `.dmg`），先解压并双击打开 `.dmg`，把「Personal Workbench」拖到「应用程序」；不要直接运行解压出来的 App。
+1. 下载 macOS 包：若下载的是 `.dmg`，直接双击打开；若下载的是 `.zip`，先解压，再双击打开里面的 `.dmg`。把「Personal Workbench」拖到「应用程序」；不要直接运行解压出来的 App。
 2. 应用只有 ad-hoc 签名，未做 Apple 开发者签名与公证，首次打开会被 Gatekeeper 拦截，按顺序任选一种放行（只需做一次）：
    - 在 Finder 里右键（或 Control+点按）「Personal Workbench」→「打开」→ 弹窗里再点「打开」。
    - 若右键菜单没有「打开」或仍被拦截（macOS 15 及更新版本常见）：先双击打开一次被拦截后，进「系统设置」→「隐私与安全性」，在页面下方找到「Personal Workbench」被阻止的提示，点「仍要打开」→ 输入密码确认 → 再点「打开」。
