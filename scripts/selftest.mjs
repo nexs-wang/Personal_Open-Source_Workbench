@@ -508,4 +508,10 @@ ok("首屏并行加载", app.includes("Promise.all([") && app.includes("loadCust
     && readFileSync(root + "README.en.md", "utf8").includes("committed to the repository"));
 }
 
+// dmg 独立包：mac 产物只传 dmg，不传裸 .app（否则 zip 结构与 README 拖拽路径不一致）
+ok("Mac产物只传dmg", wf.includes("bundle/dmg/*.dmg")
+  && !wf.includes("bundle/macos/*.app"));
+ok("README首次打开与dmg一致", readFileSync(root + "README.md", "utf8").includes("不要直接运行解压出来的 App")
+  && readFileSync(root + "README.en.md", "utf8").includes("Do not run an app directly from the unzipped files"));
+
 console.log(`\nselftest: ${n} passed`);
